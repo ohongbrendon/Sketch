@@ -32,6 +32,7 @@ async function run() {
     };
     const click = (sel) => d.querySelector(sel).click();
     const doc = () => w.__sketch.doc;
+    const eq3 = (a, b, name) => ok(Math.abs(a - b) < 1e-6, name, a);
 
     // 1. garis hampir datar → lurus horizontal (polar 15°)
     stroke([[200, 500], [300, 503], [400, 507]]);
@@ -374,6 +375,106 @@ async function run() {
     document.getElementById('str').textContent = JSON.stringify(str.text);
     click('#exportClose');
 
+    // ===== 40. lantai: migrasi & tambah lantai =====
+    const S3 = w.Space;
+    ok(doc().planes && doc().planes.length === 1 && doc().ents.every((e) => e.wp), 'semua objek punya bidang', JSON.stringify(doc().planes));
+    ok(doc().ents.filter((e) => e.gen === 'gridas').every((e) => e.wp === '*'), 'grid as global');
+    const L0 = doc().wp;
+    const answers = (arr) => { let i = 0; w.prompt = () => arr[i++]; };
+    answers(['LT1', '4']);
+    click('#levelBtn'); click('#levelAdd');
+    const lv1 = doc().planes.find((p) => p.name === 'LT1');
+    ok(lv1 && lv1.z === 4000 && doc().wp === lv1.id, 'lantai LT1 +4.00 aktif', JSON.stringify(doc().planes));
+    ok(d.getElementById('planeSel').value === lv1.id, 'pilihan bidang ikut');
+    click('#levelClose');
+
+    // ===== 41. menggambar di LT1, dinding BASE tidak bisa dipilih, snap ke rujukan lantai bawah =====
+    click('[data-tool=wall]');
+    typeCmd('0,0'); typeCmd('@6,0'); click('#doneBtn');
+    const wLT1 = doc().ents.find((e) => e.type === 'wall' && e.wp === lv1.id);
+    ok(wLT1, 'dinding di LT1');
+    eq3(S3.height(doc(), walls().find((x) => x.wp === L0)), 4000, 'tinggi dinding BASE = 4000');
+    click('[data-tool=select]');
+    stroke([sxy(9000, 5000), sxy(9000, 5000)]);
+    ok(!w.__sketch.sel.some((id) => { const e = doc().ents.find((x) => x.id === id); return e && e.wp === L0; }), 'objek BASE tidak terpilih dari LT1', w.__sketch.sel);
+    click('#selClear');
+    click('[data-tool=line]');
+    const [gx, gy] = sxy(12000, 5000);
+    stroke([[gx + 4, gy + 3], [gx + 4, gy + 90], [gx + 4, gy + 180]]);
+    const lg = doc().ents[doc().ents.length - 1];
+    ok(lg.type === 'line' && lg.wp === lv1.id && Math.abs(lg.a.x - 12000) < 1e-6 && Math.abs(lg.a.y - 5000) < 1e-6, 'snap ke sudut lantai bawah', JSON.stringify(lg));
+    click('#cancelBtn');
+
+    // ===== 42. ke lantai: salin kolom BASE ke LT1 =====
+    const setPlane = (id) => { const ps = d.getElementById('planeSel'); ps.value = id; ps.dispatchEvent(new w.Event('change')); };
+    setPlane(L0);
+    ok(doc().wp === L0, 'kembali ke BASE');
+    click('[data-tool=select]');
+    stroke([sxy(0, 0), sxy(0, 0)]);
+    const pickedCol = w.__sketch.sel.map((id) => doc().ents.find((e) => e.id === id)).find((e) => e && e.type === 'col');
+    ok(pickedCol, 'kolom BASE terpilih', JSON.stringify(w.__sketch.sel));
+    click('#selLevel');
+    const rowLT1 = [...d.querySelectorAll('#pickList .row')].find((r) => r.textContent.includes('LT1'));
+    ok(rowLT1, 'LT1 di daftar');
+    rowLT1.click();
+    ok(doc().ents.some((e) => e.type === 'col' && e.wp === lv1.id && e.c.x === 0 && e.c.y === 0), 'kolom tersalin ke LT1');
+    ok(doc().ents.some((e) => e.type === 'col' && e.wp === L0 && e.c.x === 0 && e.c.y === 0), 'kolom asli tetap');
+
+    // ===== 43. tinggi manual =====
+    w.prompt = () => '3.2';
+    click('#selHgt');
+    const ch = doc().ents.find((e) => e.type === 'col' && e.wp === L0 && e.c.x === 0 && e.c.y === 0);
+    ok(ch.hgt === 3200 && S3.height(doc(), ch) === 3200, 'tinggi kolom 3200', JSON.stringify(ch));
+    w.prompt = () => '';
+    click('#selHgt');
+    ok(!(doc().ents.find((e) => e.id === ch.id).hgt > 0), 'kosong = otomatis');
+    click('#selClear');
+
+    // ===== 44. UCS tampak di as 2 =====
+    click('[data-tool=ucs]');
+    stroke([sxy(6000, -1500), sxy(6000, -1500)]);
+    const el = S3.plane(doc(), doc().wp);
+    ok(el && el.kind === 'elev' && /2/.test(el.name), 'bidang tampak as 2', JSON.stringify(el));
+    ok(el && el.a.y < el.b.y, 'arah tampak (kiri→kanan = +Y)');
+    const nEnts = doc().ents.length;
+    click('[data-tool=wall]');
+    stroke([[400, 400], [400, 400]]);
+    ok(doc().ents.length === nEnts, 'dinding ditolak di tampak');
+    click('[data-tool=line]');
+    typeCmd('1,3'); typeCmd('@4,0');
+    const bm = doc().ents[doc().ents.length - 1];
+    const bw = S3.toWorld(el, bm.a);
+    ok(bm.wp === el.id && Math.abs(bw.x - 6000) < 1e-6 && Math.abs(bw.z - 3000) < 1e-6 && Math.abs(bw.y - (el.a.y + 1000)) < 1e-6, 'garis tampak di Z 3000', JSON.stringify([bm, bw]));
+    click('#cancelBtn');
+    ok(/Z/.test(d.getElementById('coord').textContent), 'status menampilkan Z');
+
+    // ===== 45. tampilan 3D =====
+    click('#view3dBtn');
+    ok(!d.getElementById('v3Bar').classList.contains('hidden'), 'bar 3D tampil');
+    ok(w.__sketch.scene3d().faces.length > 20, 'adegan 3D berisi', w.__sketch.scene3d().faces.length);
+    for (const b of ['top', 'front', 'side', 'iso']) click(`[data-v3=${b}]`);
+    stroke([[500, 400], [560, 420], [620, 440]]);
+    ok(doc().ents.length === nEnts + 1, 'menyeret di 3D tidak menggambar');
+    click('#v3Back');
+    ok(d.getElementById('v3Bar').classList.contains('hidden'), 'kembali 2D');
+
+    // ===== 46. hapus tampak lalu undo =====
+    w.confirm = () => true;
+    click('#levelBtn');
+    const delEl = d.querySelector(`#levelList [data-del="${el.id}"]`);
+    ok(delEl, 'tombol hapus tampak');
+    delEl.click();
+    ok(!S3.plane(doc(), el.id) && S3.plane(doc(), doc().wp), 'tampak terhapus, bidang aktif valid');
+    ok(!doc().ents.some((e) => e.wp === el.id), 'objek tampak ikut terhapus');
+    click('#levelClose');
+    click('#undo');
+    ok(S3.plane(doc(), el.id) && S3.plane(doc(), doc().wp), 'undo mengembalikan tampak');
+
+    // ===== 47. ekspor STR multi lantai =====
+    const st3 = w.DXF.writeStr(doc());
+    ok(st3.levels === 2 && st3.cols === 7, 'STR 2 lantai 7 kolom', JSON.stringify([st3.levels, st3.cols]));
+    document.getElementById('str').textContent = JSON.stringify(st3.text);
+
     // ===== 33. foto latar + skala =====
     const pc = document.createElement('canvas'); pc.width = 200; pc.height = 100;
     const g2 = pc.getContext('2d'); g2.fillStyle = '#a33'; g2.fillRect(0, 0, 200, 100);
@@ -393,6 +494,14 @@ async function run() {
     const s2 = w.DXF.write(doc());
     ok(s2.includes('\r\nTEXT\r\n') && s2.includes('Kantor Utama') && s2.includes('\r\nSOLID\r\n'), 'DXF berisi ruang & kolom');
     document.getElementById('dxf').textContent = JSON.stringify(s2);
+
+    // ===== 48. gambar lama (tanpa lantai) dibuka =====
+    w.localStorage.setItem('sketchdxf.doc', JSON.stringify({ layers: [{ name: '0', color: 7, visible: true }], cur: '0', gridMm: 1000, dimUnits: 'mm',
+      ents: [{ id: 1, layer: '0', type: 'line', a: { x: 0, y: 0 }, b: { x: 1000, y: 0 } }] }));
+    await new Promise((res) => { f.onload = res; w.location.reload(); });
+    await new Promise((res) => setTimeout(res, 200));
+    const w2 = f.contentWindow, dl = w2.__sketch.doc;
+    ok(dl.planes.length === 1 && dl.planes[0].name === 'BASE' && dl.ents[0].wp === dl.planes[0].id && dl.wp === dl.planes[0].id, 'gambar lama termigrasi', JSON.stringify(dl));
   } catch (err) {
     out.push('FAIL exception :: ' + err.stack);
   }

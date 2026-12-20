@@ -155,5 +155,5 @@
   }
 
   root.Space = { TOP_H, migrate, plane, levels, elevs, levelAbove, basis, toWorld, toLocal, baseZ, height,
-                 ocs, toOcs, elevRefs, elevGhosts, isLevel, isElev, isAxis, newId, label, zRange, V, dot, cross, unit };
+                 ocs, toOcs, elevRefs, elevGhosts, axisLabel, isLevel, isElev, isAxis, newId, label, zRange, V, dot, cross, unit };
 })(typeof window !== 'undefined' ? window : globalThis);

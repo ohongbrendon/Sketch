@@ -78,6 +78,10 @@
     max-width: calc(100% - 20px); flex-wrap: wrap; justify-content: center; }
   #selBar button { padding: 0 9px; }
   #selCount { color: var(--mut); font-size: 12.5px; padding: 0 6px; }
+  #v3Bar { position: absolute; left: 50%; transform: translateX(-50%); top: 10px; display: flex; gap: 5px;
+    background: var(--bar); padding: 6px; border-radius: 10px; box-shadow: 0 4px 14px #000a; }
+  #v3Bar button { padding: 0 12px; }
+  #planeSel { max-width: 170px; }
   #toast { position: absolute; left: 50%; bottom: 80px; transform: translateX(-50%); background: #000c;
     padding: 8px 14px; border-radius: 8px; pointer-events: none; opacity: 0; transition: opacity .25s; z-index: 5; }
   #toast.show { opacity: 1; }
@@ -100,6 +104,7 @@
       <button class="tool" data-tool="wall"><span class="i">▥</span>Dinding</button>
       <button class="tool" data-tool="room"><span class="i">⌂</span>Ruang</button>
       <button class="tool" data-tool="col"><span class="i">■</span>Kolom</button>
+      <button class="tool" data-tool="ucs" title="UCS tampak: ketuk garis/as di denah"><span class="i">⊥</span>Tampak</button>
     </div>
     <div class="grp end">
       <button class="tg" data-tg="snap"><span class="i">⌖</span>Snap</button>
@@ -118,6 +123,11 @@
       <button id="undo" title="Undo (ketuk 2 jari)"><span class="i">↶</span></button>
       <button id="redo" title="Redo (ketuk 3 jari)"><span class="i">↷</span></button>
       <button id="fit" title="Zoom semua"><span class="i">⛶</span></button>
+    </div>
+    <div class="grp">
+      <select id="planeSel" title="Bidang gambar (lantai / tampak)"></select>
+      <button id="levelBtn" title="Kelola lantai & tampak"><span class="i">☷</span>Lantai</button>
+      <button class="tool" id="view3dBtn" title="Lihat 3D"><span class="i">◈</span>3D</button>
     </div>
     <div class="grp">
       <select id="layerSel" title="Layer aktif"></select>
@@ -143,6 +153,8 @@
       <button id="selLen">Panjang</button>
       <button id="selText">Edit teks</button>
       <button id="selLayer">Layer</button>
+      <button id="selLevel">Ke lantai…</button>
+      <button id="selHgt">Tinggi</button>
       <button id="selDel">Hapus</button>
       <button id="selClear" title="Batal pilih">✕</button>
     </div>
@@ -162,6 +174,13 @@
       <button id="doneBtn" class="hidden primary">Selesai</button>
       <button id="cancelBtn" class="hidden">Batal</button>
     </div>
+    <div id="v3Bar" class="hidden">
+      <button data-v3="top">Atas</button>
+      <button data-v3="front">Depan</button>
+      <button data-v3="side">Samping</button>
+      <button data-v3="iso">Iso</button>
+      <button id="v3Back" class="primary">Kembali 2D</button>
+    </div>
     <div id="toast"></div>
 
     <div id="layerPanel" class="panel hidden">
@@ -169,6 +188,14 @@
       <div id="layerList"></div>
       <div class="btns"><button id="layerAdd">+ Layer baru</button></div>
       <p class="note">Ketuk nama layer untuk menjadikannya aktif (●). Tombol garis mengganti jenis garis: — menerus, -·- center (as), - - putus-putus.</p>
+    </div>
+
+    <div id="levelPanel" class="panel hidden">
+      <h3>Lantai &amp; tampak <button id="levelClose">✕</button></h3>
+      <div id="levelList"></div>
+      <div class="btns"><button id="levelAdd">+ Lantai baru</button></div>
+      <p class="note">Ketuk nama untuk menggambar di bidang itu. Elevasi dalam meter. Dinding &amp; kolom setinggi jarak ke lantai di atasnya
+        (lantai teratas: 3,5 m) — ubah per objek dengan Pilih → <i>Tinggi</i>. Tampak dibuat dengan alat <b>Tampak</b>: ketuk garis/as di denah.</p>
     </div>
 
     <div id="textPanel" class="panel hidden">
@@ -275,6 +302,8 @@
 <script src="js/edit.js"></script>
 <script src="js/gridas.js"></script>
 <script src="js/arch.js"></script>
+<script src="js/space.js"></script>
+<script src="js/view3d.js"></script>
 <script src="js/app.js"></script>
 <script>
 // PWA: pasang service worker hanya di https:// (GitHub Pages). Di localhost/IP lokal tidak, supaya hasil edit langsung terlihat.

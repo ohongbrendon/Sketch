@@ -1,4 +1,4 @@
-// Sketsa DXF — UI, input, render, simpan. Bergantung pada Geom, DXF, Edit, GridAs, Arch.
+// Sketsa DXF — UI, input, render, simpan. Bergantung pada Geom, DXF, Edit, GridAs, Arch, Space, View3D.
 (function () {
   'use strict';
   const $ = (s) => document.querySelector(s);
@@ -28,7 +28,9 @@
     wall: 'Dinding: ketuk titik demi titik di sumbu dinding (atau ketik panjang). Ketuk titik terakhir lagi / Selesai untuk berhenti, ketuk titik awal untuk menutup.',
     room: 'Ruang: ketuk di dalam ruangan yang dibatasi dinding/garis, lalu beri nama.',
     col: 'Kolom: ketuk letak pusat kolom. Ukuran diketik di kotak bawah (mis. 300x300).',
+    ucs: 'Tampak (UCS): di denah, ketuk garis as / garis / dinding → bidang gambar berputar jadi tampak vertikal di garis itu.',
   };
+  const HINT_3D = '3D: seret pena / 1 jari untuk memutar, 2 jari untuk geser & zoom. Tombol atas: pandangan cepat.';
   const TYPE_NAME = { line: 'Garis', pline: 'Polyline', circle: 'Lingkaran', arc: 'Busur', text: 'Teks', dim: 'Dimensi',
                       wall: 'Dinding', col: 'Kolom', room: 'Ruang' };
   const L_WALL = 'DINDING', L_ROOM = 'RUANG', L_COL = 'KOLOM';
@@ -36,10 +38,11 @@
   const LT_ICON = { CONTINUOUS: '—', CENTER: '-·-', DASHED: '- -' };
 
   // ---------- state ----------
-  const newDoc = () => ({ layers: [{ name: '0', color: 7, visible: true }], cur: '0', gridMm: 1000, dimUnits: 'mm', ents: [] });
+  const newDoc = () => Space.migrate({ layers: [{ name: '0', color: 7, visible: true }], cur: '0', gridMm: 1000, dimUnits: 'mm', ents: [] });
   let doc = loadJSON(KEY_DOC) || newDoc();
   if (!doc.layers || !doc.ents) doc = newDoc();
   if (!doc.dimUnits) doc.dimUnits = 'mm';
+  Space.migrate(doc);
   const settings = Object.assign({ snap: true, ortho: false, polar: true, grid: true, units: 'm', tool: 'line',
                                    textH: 250, textRot: 0, dimH: 200, offsetMm: 150, wallT: 150, colBx: 300, colBy: 300 },
                                  loadJSON(KEY_SET) || {});
@@ -55,6 +58,12 @@
   let lastDir = 0;         // arah terakhir yang ditunjuk pena (derajat)
   let bgImg = null;        // foto latar (Image)
   let bgMode = null;       // 'cal' | 'move' | null
+  let mode3d = false;      // tampilan 3D aktif
+  let cam = null;          // kamera 3D
+  let scene3d = null;      // adegan 3D (cache)
+  let refsCache = null;    // rujukan samar bidang aktif (cache)
+  let orbitLast = null;    // titik terakhir saat memutar 3D
+  const views = {};        // tampilan 2D per bidang
   let nextId = doc.ents.reduce((m, e) => Math.max(m, e.id || 0), 0) + 1;
   let W = 0, H = 0, dpr = 1;
 
@@ -69,7 +78,27 @@
 
   const layerOf = (name) => doc.layers.find((l) => l.name === name) || doc.layers[0];
   const hiddenSet = () => new Set(doc.layers.filter((l) => !l.visible).map((l) => l.name));
-  const visibleEnts = () => { const h = hiddenSet(); return doc.ents.filter((e) => !h.has(e.layer)); };
+  const curPlane = () => Space.plane(doc, doc.wp);
+  const onLevel = () => Space.isLevel(curPlane());
+  const inPlane = (e) => e.wp === doc.wp || (e.wp === '*' && onLevel());
+  // objek yang tampil & bisa diedit di bidang aktif
+  const visibleEnts = () => { const h = hiddenSet(); return doc.ents.filter((e) => inPlane(e) && !h.has(e.layer)); };
+  // rujukan samar (tidak tersimpan, ikut snap): denah → dinding/kolom lantai bawah; tampak → garis level, as, kolom/dinding terpotong
+  function refs() {
+    if (refsCache) return refsCache;
+    const pl = curPlane(), h = hiddenSet(), out = [];
+    if (Space.isLevel(pl)) {
+      const below = Space.levels(doc).filter((l) => l.z < pl.z - 1e-9).pop();
+      if (below) for (const e of doc.ents) {
+        if (e.wp === below.id && (e.type === 'wall' || e.type === 'col') && !h.has(e.layer)) out.push(Object.assign(Geom.clone(e), { id: 'r' + e.id, ghost: true }));
+      }
+    } else if (pl) {
+      Space.elevRefs(doc, pl).forEach((r, i) => { if (!(r.ref === 'axis' && h.has('AS'))) out.push(Object.assign(r, { id: 'r' + i, layer: r.ref === 'axis' ? 'AS' : '0', ghost: true })); });
+      Space.elevGhosts(doc, pl).forEach((g, i) => { if (!h.has(g.layer)) out.push({ type: 'pline', closed: true, pts: g.pts, id: 'g' + i, layer: g.layer, ghost: g.kind }); });
+    }
+    return (refsCache = out);
+  }
+  const isAxisEnt = (e) => Space.isAxis(e);
   const entById = (id) => doc.ents.find((e) => e.id === id);
   const idxById = (id) => doc.ents.findIndex((e) => e.id === id);
   const angDeg = (a, b) => Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
@@ -98,7 +127,8 @@
     const tol = SNAP_PX / view.s;
     if (settings.snap) {
       const ex = exclude instanceof Set ? exclude : new Set(exclude != null ? [exclude] : []);
-      const ents = ex.size ? doc.ents.filter((e) => !ex.has(e.id)) : doc.ents;
+      const pool = visibleEnts().concat(refs());
+      const ents = ex.size ? pool.filter((e) => !ex.has(e.id)) : pool;
       const s = Geom.findSnap(raw, ents, tol, null, hiddenSet());
       if (s) return s;
       const x = intSnap(raw, tol, ex);
@@ -123,9 +153,9 @@
   }
   // titik potong dua garis/sumbu dinding di dekat pena
   function intSnap(raw, tol, ex) {
-    const h = hiddenSet(), segs = [];
-    for (const e of doc.ents) {
-      if (h.has(e.layer) || (ex && ex.has(e.id)) || !['line', 'pline', 'wall'].includes(e.type)) continue;
+    const segs = [];
+    for (const e of visibleEnts().concat(refs())) {
+      if ((ex && ex.has(e.id)) || !['line', 'pline', 'wall'].includes(e.type)) continue;
       for (const P of Edit.prims(e)) if (P.k === 's' && Geom.segDist(raw, P.a, P.b) <= tol) segs.push(P);
       if (segs.length > 60) break;
     }
@@ -141,8 +171,6 @@
     }
     return best;
   }
-  const isAxisEnt = (e) => e.type === 'line' && (e.gen === 'gridas' ? e.layer === 'AS'
-    : /(^|[^A-Z])(AS|GRID)([^A-Z]|$)/i.test(e.layer) && !/BUBBLE/i.test(e.layer));
   const constrainDir = (from, p) => (settings.ortho || settings.polar)
     ? angDeg(from, Geom.constrainAngle(from, p, settings.ortho ? 90 : 15)) : angDeg(from, p);
 
@@ -152,11 +180,13 @@
     if (undoStack.length > 100) undoStack.shift();
     redoStack = [];
     fn();
+    if (!Space.plane(doc, doc.wp)) doc.wp = Space.levels(doc)[0].id;
+    refsCache = null; scene3d = null;
     saveDoc();
     refreshUI();
     render();
   }
-  function prepEnt(e, layer) { e.id = nextId++; e.layer = layer || e.layer || doc.cur; return e; }
+  function prepEnt(e, layer) { e.id = nextId++; e.layer = layer || e.layer || doc.cur; e.wp = e.wp || doc.wp; return e; }
   function addEnt(e) {
     prepEnt(e, doc.cur);
     commit(() => doc.ents.push(e));
@@ -179,6 +209,8 @@
     afterDocSwap(); toast('Redo');
   }
   function afterDocSwap() {
+    Space.migrate(doc);
+    refsCache = null; scene3d = null;
     for (const id of [...selIds]) if (!entById(id)) selIds.delete(id);
     if (sel != null && !selIds.has(sel)) sel = selIds.size ? [...selIds].pop() : null;
     if (lastId != null && !entById(lastId)) lastId = null;
@@ -277,8 +309,9 @@
     const tol = HIT_PX / view.s;
     const h = hiddenSet();
     const ok = (e) => !h.has(e.layer) && Geom.hitTest(raw, e, tol);
-    const rev = [...doc.ents].reverse();
-    return rev.find((e) => e.type !== 'room' && ok(e)) || rev.find((e) => e.type === 'room' && ok(e));
+    const rev = visibleEnts().reverse();
+    return rev.find((e) => e.type !== 'room' && e.type !== 'wall' && ok(e)) || rev.find((e) => e.type === 'wall' && ok(e))
+      || rev.find((e) => e.type === 'room' && ok(e));
   }
 
   function onPenMove(raw, coalesced) {
@@ -342,9 +375,11 @@
     if (bgMode === 'cal') return bgCalTap(raw);
     if (draft && draft.type === 'xform') return xformTap(raw);
     if (draft && draft.type === 'offset') return offsetTap(raw);
+    if ((tool === 'wall' || tool === 'room' || tool === 'col') && !onLevel()) { toast('Alat ini hanya di denah lantai — pilih denah di daftar bidang'); render(); return; }
     if (tool === 'pline' || tool === 'wall') return plineTap(raw);
     if (tool === 'room') return roomTap(raw);
     if (tool === 'col') return colTap(raw);
+    if (tool === 'ucs') return ucsTap(raw);
     if (tool === 'arc') return arcTap(raw);
     if (tool === 'dim') return dimTap(raw);
     if (tool === 'trim' || tool === 'extend') return trimExtendTap(raw);
@@ -430,7 +465,7 @@
     if (len * view.s < MIN_PX) return;
     const circ = Geom.recognizeCircle(pts);
     if (circ) {
-      const sn = settings.snap && Geom.findSnap(circ.c, doc.ents, SNAP_PX / view.s, null, hiddenSet());
+      const sn = settings.snap && Geom.findSnap(circ.c, visibleEnts().concat(refs()), SNAP_PX / view.s, null, hiddenSet());
       const c = sn ? sn.pt : circ.c;
       const r = settings.grid ? Math.max(roundStep(), roundTo(circ.r, roundStep())) : circ.r;
       addEnt({ type: 'circle', c, r }); toast('Lingkaran dikenali');
@@ -475,7 +510,7 @@
   function finishWall(pts, closed) {
     if (pts.length >= 2) {
       const L = ensureLayer(L_WALL, 7);
-      const others = doc.ents.filter((e) => e.type === 'wall' && e.layer === L.name);
+      const others = doc.ents.filter((e) => e.type === 'wall' && e.layer === L.name && e.wp === doc.wp);
       const { wall, removed } = Arch.mergeWall({ type: 'wall', pts, closed: closed && pts.length >= 3, t: settings.wallT }, others, 1);
       prepEnt(wall, L.name);
       const rm = new Set(removed);
@@ -487,9 +522,9 @@
   }
   // garis batas untuk deteksi ruang: sumbu dinding, garis, polyline (bukan as/dimensi/teks)
   function roomSegs() {
-    const h = hiddenSet(), out = [];
-    for (const e of doc.ents) {
-      if (h.has(e.layer) || e.gen === 'gridas' || isAxisEnt(e)) continue;
+    const out = [];
+    for (const e of visibleEnts()) {
+      if (e.gen === 'gridas' || isAxisEnt(e)) continue;
       if (e.type === 'wall') out.push(...Arch.segsOf(e.pts, e.closed));
       else if (e.type === 'line') out.push([e.a, e.b]);
       else if (e.type === 'pline') out.push(...Arch.segsOf(e.pts, e.closed));
@@ -500,7 +535,7 @@
   function roomTap(raw) {
     const pts = Arch.findRoom(raw, roomSegs(), 1);
     if (!pts) return toast('Tidak ada ruang tertutup di sini — pastikan dinding/garis saling bertemu');
-    const same = doc.ents.find((e) => e.type === 'room' && Math.abs(Arch.area(e.pts) - Arch.area(pts)) < 1 && Arch.inside(raw, e.pts));
+    const same = doc.ents.find((e) => e.type === 'room' && e.wp === doc.wp && Math.abs(Arch.area(e.pts) - Arch.area(pts)) < 1 && Arch.inside(raw, e.pts));
     if (same) return renameRoom(same.id);
     const n = doc.ents.filter((e) => e.type === 'room').length + 1;
     const ans = prompt(`Nama ruang (luas ${areaTxt(pts)}):`, 'RUANG ' + n);
@@ -528,7 +563,7 @@
     return bx > 0 && by > 0 ? { bx, by } : null;
   }
   const colSizeTxt = () => `${settings.colBx}x${settings.colBy}`;
-  const hasColAt = (c) => doc.ents.some((e) => e.type === 'col' && Geom.dist(e.c, c) < 1);
+  const hasColAt = (c) => doc.ents.some((e) => e.type === 'col' && e.wp === doc.wp && Geom.dist(e.c, c) < 1);
   function colTap(raw) {
     const c = snapPoint(raw).pt;
     if (hasColAt(c)) return toast('Sudah ada kolom di titik ini');
@@ -547,6 +582,43 @@
     const ents = pts.map((c) => prepEnt({ type: 'col', c, bx: size.bx, by: size.by, rot: 0 }, L_COL));
     commit(() => doc.ents.push(...ents));
     toast(`${ents.length} kolom ${size.bx}x${size.by} dipasang`);
+  }
+
+  // ---------- bidang gambar: lantai & tampak ----------
+  function setPlane(id, fit) {
+    const pl = Space.plane(doc, id);
+    if (!pl) return;
+    const prev = curPlane();
+    cancelDraft(true); clearSel(); chain = null; hover = null;
+    views[doc.wp] = Object.assign({}, view);
+    doc.wp = id; refsCache = null;
+    saveDoc();
+    if (views[id] && !fit) Object.assign(view, views[id]);
+    else if (!(fit || !Space.isLevel(pl) || !Space.isLevel(prev))) { /* lantai → lantai: tampilan sama */ }
+    else fitAll();
+    toast(Space.label(pl));
+    refreshUI(); render();
+  }
+  function ucsTap(raw) {
+    if (!onLevel()) return toast('Pilih denah dulu di daftar bidang, lalu ketuk garis/as');
+    const e = hitAt(raw);
+    let a = null, b = null;
+    if (e && e.type === 'line') { a = e.a; b = e.b; }
+    else if (e && (e.type === 'wall' || e.type === 'pline')) {
+      let best = Infinity;
+      for (const [p, q] of Arch.segsOf(e.pts, e.closed)) { const d = Geom.segDist(raw, p, q); if (d < best) { best = d; a = p; b = q; } }
+    }
+    if (!a || Geom.dist(a, b) < 1) return toast('Ketuk garis as, garis, atau dinding di denah');
+    const horiz = Math.abs(b.x - a.x) >= Math.abs(b.y - a.y);
+    if ((horiz && a.x > b.x) || (!horiz && a.y > b.y)) [a, b] = [b, a];      // dibaca kiri → kanan
+    const same = Space.elevs(doc).find((p) => Geom.dist(p.a, a) < 1 && Geom.dist(p.b, b) < 1);
+    if (same) return setPlane(same.id, true);
+    const lab = e.type === 'line' && Space.isAxis(e) ? Space.axisLabel(doc, e) : '';
+    let name = lab ? `Tampak as ${lab}` : `Tampak ${Space.elevs(doc).length + 1}`;
+    while (doc.planes.some((p) => p.name === name)) name += "'";
+    const pl = { id: Space.newId(doc, 'elev'), kind: 'elev', name, a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y } };
+    commit(() => doc.planes.push(pl));
+    setPlane(pl.id, true);
   }
 
   function arcTap(raw) {
@@ -600,9 +672,8 @@
   // ---------- penghapus ----------
   function eraseAlong(p, q) {
     const tol = HIT_PX / view.s;
-    const h = hiddenSet();
-    for (const e of doc.ents) {
-      if (h.has(e.layer) || draft.hits.has(e.id)) continue;
+    for (const e of visibleEnts()) {
+      if (draft.hits.has(e.id)) continue;
       if (Geom.segHitsEnt(p, q, e, tol)) draft.hits.add(e.id);
     }
   }
@@ -746,6 +817,7 @@
     if (!p) return toast(anchor ? 'Format: 4.5  |  4.5<30  |  @2,1  |  x,y' : 'Ketuk titik awal dulu, atau ketik x,y');
     inp.value = '';
     if (draft && draft.type === 'xform') return applyXform(p);
+    if (tool === 'wall' && !onLevel()) return toast('Dinding hanya di denah lantai');
     if (tool === 'pline' || tool === 'wall') {
       const dt = tool === 'wall' ? 'wall' : 'pline';
       if (!draft || draft.type !== dt) draft = { type: dt, pts: [p] };
@@ -790,6 +862,7 @@
     closePanels(true);
     try { cv.setPointerCapture(e.pointerId); } catch (_) {}
     if (e.pointerType === 'touch') return touchDown(e);
+    if (mode3d) { penId = e.pointerId; orbitLast = evPoint(e); return; }
     if (e.pointerType === 'mouse' && e.button === 1) { mousePan = evPoint(e); return; }
     if (e.pointerType === 'mouse' && e.button === 2) { finishDraftOrCancel(); return; }
     // tombol samping S Pen (button 2 / buttons&2) atau ujung penghapus (button 5 / buttons&32)
@@ -803,6 +876,10 @@
   cv.addEventListener('pointermove', (e) => {
     if (e.pointerType === 'touch') return touchMove(e);
     const p = evPoint(e);
+    if (mode3d) {
+      if (e.pointerId === penId && orbitLast) { orbit3d(p.x - orbitLast.x, p.y - orbitLast.y); orbitLast = p; }
+      return;
+    }
     if (mousePan) {
       view.ox += p.x - mousePan.x; view.oy += p.y - mousePan.y; mousePan = p; render(); return;
     }
@@ -816,6 +893,7 @@
   const penEnd = (e) => {
     if (e.pointerType === 'touch') return touchUp(e);
     if (mousePan) { mousePan = null; return; }
+    if (mode3d) { if (e.pointerId === penId) { penId = null; orbitLast = null; } return; }
     if (e.pointerId !== penId) return;
     penId = null;
     const p = evPoint(e);
@@ -828,6 +906,7 @@
 
   cv.addEventListener('wheel', (e) => {
     e.preventDefault();
+    if (mode3d) return zoom3d(evPoint(e), Math.pow(1.0015, -e.deltaY));
     zoomAt(evPoint(e), Math.pow(1.0015, -e.deltaY));
   }, { passive: false });
 
@@ -857,11 +936,21 @@
       const s = tapSess.start.get(e.pointerId);
       if (s && Math.hypot(p.x - s.x, p.y - s.y) > 12) tapSess.moved = true;
     }
-    if (touches.size < 2) return;
+    if (touches.size < 2) {
+      if (mode3d && tapSess && tapSess.moved && tapSess.max === 1) {
+        if (orbitLast) orbit3d(p.x - orbitLast.x, p.y - orbitLast.y);
+        orbitLast = p;
+      }
+      return;
+    }
     const [a, b] = [...touches.values()];
     const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
-    if (gest && tapSess && tapSess.moved) {
+    if (mode3d && gest && tapSess && tapSess.moved) {
+      const k = d / gest.d;
+      cam.ox = c.x - (gest.c.x - cam.ox) * k; cam.oy = c.y - (gest.c.y - cam.oy) * k; cam.s *= k;
+      render();
+    } else if (gest && tapSess && tapSess.moved) {
       const w = toWorld(gest.c.x, gest.c.y);
       view.s = Math.min(50, Math.max(1e-4, view.s * d / gest.d));
       view.ox = c.x - w.x * view.s;
@@ -872,6 +961,7 @@
   }
   function touchUp(e) {
     touches.delete(e.pointerId);
+    if (mode3d) orbitLast = null;
     gest = null;
     if (touches.size > 0 || !tapSess) return;
     const s = tapSess; tapSess = null;
@@ -979,6 +1069,18 @@
     if (doc.bg) $('#phOp').value = doc.bg.opacity;
   }
 
+  // ---------- 3D ----------
+  const scene = () => scene3d || (scene3d = View3D.scene(doc, hiddenSet(), (ln) => ACI[layerOf(ln).color] || '#ffffff'));
+  function set3d(on) {
+    if (on === mode3d) return;
+    cancelDraft(true); clearSel(); closePanels(); chain = null; hover = null;
+    mode3d = on;
+    if (on && !cam) { cam = View3D.preset('iso'); View3D.fit(scene(), cam, W, H); }
+    refreshUI(); render();
+  }
+  function orbit3d(dx, dy) { View3D.orbit(cam, -dx * 0.4, dy * 0.4, W, H); render(); }
+  function zoom3d(p, k) { cam.ox = p.x - (p.x - cam.ox) * k; cam.oy = p.y - (p.y - cam.oy) * k; cam.s *= k; render(); }
+
   // ---------- render ----------
   function resize() {
     dpr = window.devicePixelRatio || 1;
@@ -1005,17 +1107,20 @@
   function draw() {
     raf = 0;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (mode3d) { View3D.draw(ctx, scene(), cam, W, H); return; }
     ctx.fillStyle = '#1b1f25';
     ctx.fillRect(0, 0, W, H);
     drawGrid();
     drawPhoto();
     const h = hiddenSet();
     const fade = (e) => { ctx.globalAlpha = draft && draft.type === 'erase' && draft.hits.has(e.id) ? 0.25 : 1; };
-    for (const e of doc.ents) if (e.type === 'room' && !h.has(e.layer)) { fade(e); drawRoom(e, ACI[layerOf(e.layer).color] || '#fff'); }
-    drawWalls(doc.ents.filter((e) => e.type === 'wall' && !h.has(e.layer)), fade);
+    const vis = visibleEnts();
+    drawRefs();
+    for (const e of vis) if (e.type === 'room') { fade(e); drawRoom(e, ACI[layerOf(e.layer).color] || '#fff'); }
+    drawWalls(vis.filter((e) => e.type === 'wall'), fade);
     ctx.globalAlpha = 1;
-    for (const e of doc.ents) {
-      if (h.has(e.layer) || e.type === 'room' || e.type === 'wall') continue;
+    for (const e of vis) {
+      if (e.type === 'room' || e.type === 'wall') continue;
       const L = layerOf(e.layer);
       const col = ACI[L.color] || '#fff';
       fade(e);
@@ -1038,6 +1143,42 @@
     }
     drawDraft();
     drawSnapMarker();
+  }
+
+  // rujukan samar bidang aktif
+  function drawRefs() {
+    const R = refs();
+    if (!R.length) return;
+    const pl = curPlane();
+    ctx.save();
+    if (Space.isLevel(pl)) {
+      drawWalls(R.filter((e) => e.type === 'wall'), () => { ctx.globalAlpha = 0.28; });
+      ctx.globalAlpha = 0.3;
+      for (const e of R) if (e.type === 'col') drawCol(e, '#9aa3ad');
+    } else {
+      ctx.font = '600 12px system-ui, sans-serif';
+      for (const e of R) {
+        if (e.ref === 'level' || e.ref === 'axis') {
+          ctx.globalAlpha = 0.55;
+          ctx.setLineDash(e.ref === 'axis' ? [12, 4, 2, 4] : [6, 4]);
+          strokeEnt(e, e.ref === 'axis' ? ACI[1] : '#9aa3ad', 1);
+          ctx.setLineDash([]);
+          ctx.globalAlpha = 0.9; ctx.fillStyle = e.ref === 'axis' ? '#ff8a80' : '#c7c7cc';
+          if (e.ref === 'level') {
+            const s0 = toScreen(e.a);
+            ctx.fillText(`${e.label}  ${e.a.y >= 0 ? '+' : '−'}${(Math.abs(e.a.y) / 1000).toFixed(2)}`, Math.max(4, s0.x + 4), s0.y - 5);
+          } else if (e.label) {
+            const s1 = toScreen(e.b);
+            ctx.fillText(e.label, s1.x - 4, Math.max(14, s1.y + 14));
+          }
+        } else {
+          ctx.globalAlpha = 0.45;
+          pathEnt(e); ctx.fillStyle = e.ghost === 'col' ? '#9aa3ad40' : '#9aa3ad1c'; ctx.fill();
+          strokeEnt(e, '#9aa3ad', 1.2);
+        }
+      }
+    }
+    ctx.restore();
   }
 
   function drawPhoto() {
@@ -1352,7 +1493,7 @@
   }
 
   function fitAll() {
-    const pts = visibleEnts().flatMap(entPoints);
+    const pts = visibleEnts().concat(refs()).flatMap(entPoints);
     if (doc.bg && bgImg && doc.bg.visible !== false) {
       const b = doc.bg;
       [[0, 0], [b.w, 0], [b.w, b.h], [0, b.h]].forEach(([u, v]) => pts.push(Edit.rotPt({ x: b.x + u, y: b.y + v }, { x: b.x, y: b.y }, b.rot || 0)));
@@ -1373,7 +1514,9 @@
     clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 1600);
   }
   function updateCoord(w) {
-    $('#coord').innerHTML = `X <b>${fmtLen(w.x)}</b>  Y <b>${fmtLen(w.y)}</b>`;
+    const pl = curPlane();
+    const g = pl ? Space.toWorld(pl, w) : { x: w.x, y: w.y, z: 0 };
+    $('#coord').innerHTML = `X <b>${fmtLen(g.x)}</b>  Y <b>${fmtLen(g.y)}</b>  Z <b>${fmtLen(g.z)}</b>`;
   }
   const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   function updateLive() {
@@ -1383,8 +1526,8 @@
       if (e) t = `${TYPE_NAME[e.type] || e.type} · ` +
         (e.type === 'circle' ? `R ${fmtLen(e.r)}` : e.type === 'text' ? `tinggi ${fmtLen(e.h)}`
           : e.type === 'room' ? `${escapeHtml(e.name || '')} · ${areaTxt(e.pts)}`
-          : e.type === 'col' ? `${Math.round(e.bx)}×${Math.round(e.by)} mm`
-          : e.type === 'wall' ? `tebal ${Math.round(e.t)} mm · panjang ${fmtLen(Geom.entLength(e))}`
+          : e.type === 'col' ? `${Math.round(e.bx)}×${Math.round(e.by)} mm · tinggi ${fmtLen(Space.height(doc, e))}${e.hgt > 0 ? '' : ' (otomatis)'}`
+          : e.type === 'wall' ? `tebal ${Math.round(e.t)} mm · panjang ${fmtLen(Geom.entLength(e))} · tinggi ${fmtLen(Space.height(doc, e))}${e.hgt > 0 ? '' : ' (otomatis)'}`
           : `panjang ${fmtLen(Geom.entLength(e))}`) +
         ` · layer ${escapeHtml(e.layer)}`;
     } else if (selIds.size > 1) t = `${selIds.size} objek dipilih`;
@@ -1393,6 +1536,7 @@
   }
 
   function currentHint() {
+    if (mode3d) return HINT_3D;
     if (bgMode === 'cal') return 'Skala foto: ketuk 2 titik di foto yang jaraknya Anda tahu.';
     if (bgMode === 'move') return 'Geser foto: tarik dengan pena. Tekan Selesai bila cukup.';
     if (draft && draft.type === 'xform') return XF_HINT[draft.op][draft.pts.length ? 1 : 0];
@@ -1409,7 +1553,22 @@
 
     const busy = draft && (draft.type === 'xform' || draft.type === 'offset');
     const one = selIds.size === 1 ? entById(sel) : null;
-    $('#selBar').classList.toggle('hidden', !selIds.size || tool !== 'select' || !!busy);
+    $('#selBar').classList.toggle('hidden', !selIds.size || tool !== 'select' || !!busy || mode3d);
+    const sels = selEnts();
+    $('#selLevel').classList.toggle('hidden', !onLevel() || Space.levels(doc).length < 2 || !sels.length || sels.some((e) => e.wp === '*'));
+    $('#selHgt').classList.toggle('hidden', !sels.length || !sels.every((e) => e.type === 'wall' || e.type === 'col'));
+    $('#v3Bar').classList.toggle('hidden', !mode3d);
+    $('#float').classList.toggle('hidden', mode3d);
+    $('#view3dBtn').classList.toggle('on', mode3d);
+    const ps = $('#planeSel');
+    const planesSorted = Space.levels(doc).slice().reverse().concat(Space.elevs(doc));
+    const pkey = planesSorted.map((p) => p.id + ':' + Space.label(p)).join('\u0000');
+    if (ps.dataset.key !== pkey) {
+      ps.innerHTML = '';
+      planesSorted.forEach((p) => { const o = document.createElement('option'); o.value = p.id; o.textContent = Space.label(p); ps.appendChild(o); });
+      ps.dataset.key = pkey;
+    }
+    ps.value = doc.wp;
     $('#selCount').textContent = selIds.size > 1 ? `${selIds.size} objek` : '';
     $('#selLen').textContent = one && one.type === 'circle' ? 'Radius' : 'Panjang';
     $('#selLen').classList.toggle('hidden', !one || !(one.type === 'line' || one.type === 'circle'));
@@ -1434,7 +1593,7 @@
     $('#lenBtn').classList.toggle('hidden', !(['line', 'pline', 'rect', 'circle', 'arc', 'free', 'dim', 'text'].includes(tool) && !draft && last && (last.type === 'line' || last.type === 'circle')));
     $('#lenBtn').textContent = last && last.type === 'circle' ? 'Ubah radius terakhir' : 'Ubah panjang terakhir';
 
-    const cmd = cmdContext();
+    const cmd = mode3d ? null : cmdContext();
     $('#cmdBar').classList.toggle('hidden', !cmd);
     if (cmd) { $('#cmdLabel').textContent = cmd.label; $('#cmdIn').placeholder = cmd.ph; }
     $('#wallTLabel').classList.toggle('hidden', tool !== 'wall');
@@ -1499,6 +1658,63 @@
   $('#selText').onclick = () => {
     const e = entById(sel);
     if (e && e.type === 'dim') editDimText(sel); else if (e && e.type === 'room') renameRoom(sel); else openText(sel);
+  };
+  $('#planeSel').onchange = (ev) => setPlane(ev.target.value);
+  $('#view3dBtn').onclick = () => set3d(!mode3d);
+  $('#v3Back').onclick = () => set3d(false);
+  document.querySelectorAll('[data-v3]').forEach((b) => {
+    b.onclick = () => { Object.assign(cam, View3D.preset(b.dataset.v3)); View3D.fit(scene(), cam, W, H); render(); };
+  });
+  $('#selHgt').onclick = () => {
+    const ents = selEnts().filter((e) => e.type === 'wall' || e.type === 'col');
+    if (!ents.length) return;
+    const e0 = ents[0];
+    const ans = prompt(`Tinggi (m). Kosongkan = otomatis sampai lantai di atasnya (${(Space.height(doc, Object.assign({}, e0, { hgt: 0 })) / 1000).toFixed(2)} m):`,
+                       e0.hgt > 0 ? String(e0.hgt / 1000) : '');
+    if (ans == null) return;
+    const v = String(ans).trim() ? parseLen(ans, 'm') : 0;
+    if (v == null) return toast('Tinggi tidak valid');
+    const ids = new Set(ents.map((e) => e.id));
+    commit(() => {
+      doc.ents = doc.ents.map((e) => {
+        if (!ids.has(e.id)) return e;
+        const c = Geom.clone(e);
+        if (v > 0) c.hgt = v; else delete c.hgt;
+        return c;
+      });
+    });
+    toast(v > 0 ? `Tinggi ${fmtLen(v)}` : 'Tinggi otomatis');
+  };
+  $('#selLevel').onclick = () => {
+    const ents = selEnts().filter((e) => e.wp !== '*');
+    if (!ents.length) return;
+    closePanels();
+    const box = $('#pickList'); box.innerHTML = '';
+    const lab = document.createElement('label');
+    lab.className = 'f';
+    lab.innerHTML = '<input type="checkbox" id="pickMove"> Pindah (tanpa centang = salin)';
+    box.appendChild(lab);
+    Space.levels(doc).filter((l) => l.id !== doc.wp).reverse().forEach((L) => {
+      const row = document.createElement('div');
+      row.className = 'row click';
+      row.innerHTML = `<span class="radio">○</span><span class="name">${escapeHtml(Space.label(L))}</span>`;
+      row.onclick = () => {
+        const move = $('#pickMove').checked;
+        closePanels();
+        const ids = new Set(ents.map((e) => e.id));
+        if (move) {
+          commit(() => { doc.ents = doc.ents.map((e) => ids.has(e.id) ? Object.assign(Geom.clone(e), { wp: L.id }) : e); });
+          clearSel();
+        } else {
+          const copies = ents.map((e) => prepEnt(Object.assign(Geom.clone(e), { wp: L.id }), e.layer));
+          commit(() => doc.ents.push(...copies));
+        }
+        toast(`${ids.size} objek ${move ? 'dipindah' : 'disalin'} ke ${L.name}`);
+        refreshUI(); render();
+      };
+      box.appendChild(row);
+    });
+    $('#pickPanel').classList.remove('hidden');
   };
   $('#wallT').onchange = (ev) => { settings.wallT = parseFloat(ev.target.value) || 150; saveSettings(); render(); toast(`Tebal dinding ${settings.wallT} mm`); };
 
@@ -1588,7 +1804,7 @@
   document.querySelectorAll('[data-kusen]').forEach((b) => { b.onclick = () => { $('#txtIn').value = b.dataset.kusen; $('#txtIn').focus(); }; });
 
   // ---------- panel ----------
-  const PANELS = ['#layerPanel', '#setPanel', '#textPanel', '#pickPanel', '#gridPanel', '#photoPanel', '#exportPanel'];
+  const PANELS = ['#layerPanel', '#setPanel', '#textPanel', '#pickPanel', '#gridPanel', '#photoPanel', '#exportPanel', '#levelPanel'];
   function closePanels(fromCanvas) {
     // panel teks & grid berisi isian: jangan tutup diam-diam saat kanvas disentuh pena
     PANELS.forEach((s) => { if (!(fromCanvas && (s === '#gridPanel'))) $(s).classList.add('hidden'); });
@@ -1611,6 +1827,72 @@
   });
   $('#photoBtn').onclick = () => togglePanel('#photoPanel', refreshPhotoPanel);
   $('#layerClose').onclick = closePanels;
+  $('#levelBtn').onclick = () => togglePanel('#levelPanel', buildLevels);
+  $('#levelClose').onclick = closePanels;
+  const fmtZ = (z) => `${z >= 0 ? '+' : '−'}${(Math.abs(z) / 1000).toFixed(2)}`;
+  function buildLevels() {
+    const box = $('#levelList'); box.innerHTML = '';
+    const lv = Space.levels(doc).slice().reverse();
+    const add = (p, extra) => {
+      const count = doc.ents.filter((e) => e.wp === p.id).length;
+      const row = document.createElement('div');
+      row.className = 'row click' + (p.id === doc.wp ? ' cur' : '');
+      const canDel = Space.isElev(p) || (lv.length > 1 && !count);
+      row.innerHTML = `<span class="radio">${p.id === doc.wp ? '●' : '○'}</span>
+        <span class="name">${escapeHtml(Space.isLevel(p) ? `${p.name}  ${fmtZ(p.z)}` : p.name)} <small style="color:var(--mut)">(${count})</small></span>
+        ${extra}<button data-a="ren">✎</button><button data-del="${p.id}" ${canDel ? '' : 'disabled'}>🗑</button>`;
+      const go = () => { closePanels(); setPlane(p.id); };
+      row.querySelector('.radio').onclick = go;
+      row.querySelector('.name').onclick = go;
+      row.querySelector('[data-a=ren]').onclick = () => {
+        const n = (prompt('Nama:', p.name) || '').trim();
+        if (!n || n === p.name) return;
+        if (doc.planes.some((x) => x.name === n)) return toast('Nama sudah dipakai');
+        commit(() => { Space.plane(doc, p.id).name = n; }); buildLevels();
+      };
+      const ez = row.querySelector('[data-a=z]');
+      if (ez) ez.onclick = () => {
+        const ans = prompt(`Elevasi ${p.name} (m):`, String(p.z / 1000));
+        if (ans == null) return;
+        const z = parseSigned(ans, 'm');
+        if (z == null) return toast('Elevasi tidak valid');
+        if (Space.levels(doc).some((l) => l.id !== p.id && Math.abs(l.z - z) < 1)) return toast('Sudah ada lantai di elevasi itu');
+        commit(() => { Space.plane(doc, p.id).z = z; }); buildLevels();
+      };
+      row.querySelector('[data-del]').onclick = () => {
+        if (!canDel) return;
+        if (count && !confirm(`Hapus ${p.name} beserta ${count} objeknya?`)) return;
+        selIds.clear(); sel = null;
+        commit(() => {
+          doc.planes = doc.planes.filter((x) => x.id !== p.id);
+          doc.ents = doc.ents.filter((e) => e.wp !== p.id);
+        });
+        if (!views[doc.wp]) fitAll();
+        buildLevels(); refreshUI(); render();
+      };
+      box.appendChild(row);
+    };
+    lv.forEach((p) => add(p, '<button data-a="z" title="Elevasi">⇕</button>'));
+    Space.elevs(doc).forEach((p) => add(p, ''));
+  }
+  $('#levelAdd').onclick = () => {
+    const L = Space.levels(doc), top = L[L.length - 1];
+    const step = L.length > 1 ? top.z - L[L.length - 2].z : 4000;
+    let i = L.length, def;
+    do { def = 'LT' + i++; } while (doc.planes.some((p) => p.name === def));
+    const n = (prompt('Nama lantai baru (kode story ETABS):', def) || '').trim();
+    if (!n) return;
+    if (doc.planes.some((p) => p.name === n)) return toast('Nama sudah dipakai');
+    const ans = prompt('Elevasi (m):', String((top.z + step) / 1000));
+    if (ans == null) return;
+    const z = parseSigned(ans, 'm');
+    if (z == null) return toast('Elevasi tidak valid');
+    if (L.some((l) => Math.abs(l.z - z) < 1)) return toast('Sudah ada lantai di elevasi itu');
+    const pl = { id: Space.newId(doc, 'level'), kind: 'level', name: n, z };
+    commit(() => doc.planes.push(pl));
+    setPlane(pl.id);
+    buildLevels();
+  };
   $('#setClose').onclick = closePanels;
   $('#gridClose').onclick = closePanels;
   $('#photoClose').onclick = closePanels;
@@ -1707,7 +1989,7 @@
       if (replace) doc.ents = doc.ents.filter((e) => e.gen !== 'gridas');
       for (const e of ents) {
         const layer = e.role === 'axis' ? 'AS' : e.role === 'dim' ? 'DIM' : 'AS-BUBBLE';
-        delete e.role; e.gen = 'gridas';
+        delete e.role; e.gen = 'gridas'; e.wp = '*';
         doc.ents.push(prepEnt(e, layer));
       }
       doc.gridAs = { xs: $('#gX').value, ys: $('#gY').value, xLabel: opts.xLabel, both: opts.both, dims: opts.dims };
@@ -1717,6 +1999,7 @@
   };
 
   $('#gCols').onclick = () => {
+    if (!onLevel()) return toast('Kolom hanya di denah lantai');
     const sz = parseColSize($('#gColB').value);
     if (!sz) return toast('Ukuran kolom: contoh 300x300 (mm)');
     settings.colBx = sz.bx; settings.colBy = sz.by; saveSettings();
@@ -1756,6 +2039,7 @@
     if (!confirm('Mulai gambar baru? Gambar sekarang bisa dikembalikan dengan Undo.')) return;
     const keep = doc.gridMm;
     commit(() => { doc = Object.assign(newDoc(), { gridMm: keep }); });
+    for (const k of Object.keys(views)) delete views[k];
     clearSel(); lastId = null; chain = null; closePanels(); fitAll();
   };
 
@@ -1789,22 +2073,22 @@
   };
   $('#exArs').onclick = () => {
     const r = DXF.writeArs(doc);
-    if (!r.rooms) return toast('Belum ada ruang — pakai alat Ruang dulu (ketuk di dalam dinding)');
+    if (!r.rooms) return toast('Belum ada ruang di lantai ini — pakai alat Ruang dulu (ketuk di dalam dinding)');
     closePanels();
     const n = download(r.text, '_ARS');
-    if (n) toast(`${n}: ${r.rooms} ruang, ${r.kusen} kusen, ${r.axes} as`);
+    if (n) toast(`${n}: ${r.rooms} ruang, ${r.kusen} kusen, ${r.axes} as (${onLevel() ? curPlane().name : Space.levels(doc)[0].name})`);
   };
   $('#exStr').onclick = () => {
     const r = DXF.writeStr(doc);
     if (!r.axes && !r.cols) return toast('Belum ada garis as / kolom');
     closePanels();
     const n = download(r.text, '_STR');
-    if (n) toast(`${n}: ${r.axes} as, ${r.cols} kolom`);
+    if (n) toast(`${n}: ${r.axes} as, ${r.cols} kolom, ${r.levels} lantai`);
   };
 
   // mulai
   refreshUI();
   resize();
   restorePhoto();
-  window.__sketch = { get doc() { return doc; }, get view() { return view; }, get sel() { return [...selIds]; }, setPhotoFile }; // untuk tes
+  window.__sketch = { get doc() { return doc; }, get view() { return view; }, get sel() { return [...selIds]; }, setPhotoFile, setPlane, scene3d: () => scene() }; // untuk tes
 })();
