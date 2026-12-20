@@ -298,14 +298,16 @@
   }
 
   function build(model) {
-    let k = UNIT_MM[model.units];
+    // inci/kaki sering hanya bawaan template AutoCAD → diperlakukan seperti tanpa satuan (ditebak dari bentang)
+    let k = model.units === 1 || model.units === 2 ? 0 : UNIT_MM[model.units];
+    const guessed = !k;
     if (!k) {
-      const pts = model.ents.flatMap(rawPoints);
-      if (pts.length) {
-        const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
-        const span = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
-        k = span > 0 && span < 500 ? 1000 : 1;
-      } else k = 1;
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const e of model.ents) for (const p of rawPoints(e)) {
+        if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y;
+      }
+      const span = Math.max(x1 - x0, y1 - y0);
+      k = span > 0 && span < 500 ? 1000 : 1;
     }
     const out = [], layers = model.layers.map((l) => Object.assign({}, l)), known = new Set(layers.map((l) => l.name));
     let skipped = model.skipped, truncated = false;
@@ -381,8 +383,8 @@
     for (const e of model.ents) emit(e, M0, null, 0);
     // layer tak terpakai tetap ikut (bisa dipakai menggambar); urutkan '0' dulu
     layers.sort((a, b) => (a.name === '0' ? -1 : b.name === '0' ? 1 : 0));
-    return { layers, ents: out, scale: k, skipped, truncated };
+    return { layers, ents: out, scale: k, guessed, skipped, truncated };
   }
 
-  root.DXFRead = { parse, build, embedded, embedLines, plainText, mtextLines, UNIT_MM };
+  root.DXFRead = { parse, build, embedded, embedLines, plainText, mtextLines, UNIT_MM, _raw: rawEnt, _mirrorOcs: mirrorOcs };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>dwg</title><base href="../"></head>
+<body>
+<pre id="out">running</pre>
+<script src="js/dxfread.js"></script>
+<script src="js/dwgread.js"></script>
+<script src="tests/out/ezdxf_sample.js"></script>
+<script>
+// Jalankan lewat http (python -m http.server): tests/dwg.html?f=tests/out/sample.dwg
+(async () => {
+  const out = [], cnt = (b) => b.ents.reduce((m, e) => (m[e.type] = (m[e.type] || 0) + 1, m), {});
+  try {
+    if (window.EZ_SAMPLE) {
+      const a = DXFRead.build(DXFRead.parse(EZ_SAMPLE));
+      const b = DXFRead.build(await DWGRead.load(EZ_SAMPLE, 'dxf'));
+      out.push('dxf-js   ' + JSON.stringify(cnt(a)) + ' scale ' + a.scale);
+      out.push('dxf-wasm ' + JSON.stringify(cnt(b)) + ' scale ' + b.scale);
+      const arcA = a.ents.filter((e) => e.type === 'text').map((e) => e.text).sort().join('|');
+      const arcB = b.ents.filter((e) => e.type === 'text').map((e) => e.text).sort().join('|');
+      out.push('teks sama: ' + (arcA === arcB) + '  ' + arcB);
+    }
+    const f = new URLSearchParams(location.search).get('f');
+    if (f) {
+      const t0 = performance.now();
+      const buf = await (await fetch(f)).arrayBuffer();
+      const b = DXFRead.build(await DWGRead.load(buf, 'dwg'));
+      out.push('dwg ' + f + ' ' + JSON.stringify(cnt(b)) + ' scale ' + b.scale + ' layers ' + b.layers.length + ' skipped ' + b.skipped + ' ms ' + Math.round(performance.now() - t0));
+      const xs = b.ents.flatMap((e) => e.a ? [e.a.x] : e.c ? [e.c.x] : e.p ? [e.p.x] : e.pts ? e.pts.map((p) => p.x) : []);
+      out.push('x range ' + xs.reduce((m, v) => Math.min(m, v), Infinity).toFixed(0) + '..' + xs.reduce((m, v) => Math.max(m, v), -Infinity).toFixed(0));
+      out.push('teks contoh: ' + b.ents.filter((e) => e.type === 'text').slice(0, 8).map((e) => e.text).join(' | '));
+    }
+    out.push('DONE');
+  } catch (e) { out.push('ERROR ' + (e && e.stack || e)); }
+  document.getElementById('out').textContent = out.join('\n');
+})();
+</script>
+</body></html>

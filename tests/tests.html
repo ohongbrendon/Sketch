@@ -16,6 +16,7 @@
 <script src="../js/space.js"></script>
 <script src="../js/view3d.js"></script>
 <script src="../js/dxfread.js"></script>
+<script src="../js/dwgread.js"></script>
 <script src="out/ezdxf_sample.js"></script>
 <script>
 const results = [];
@@ -579,6 +580,11 @@ test('DXFRead: tanpa INSUNITS, bentang kecil → meter', () => {
   const s2 = dx(0,'SECTION',2,'ENTITIES',0,'LINE',8,'0',10,0,20,0,11,12000,21,0,0,'ENDSEC');
   eq(DXFRead.build(DXFRead.parse(s2)).scale, 1);
   ok(DXFRead.build(DXFRead.parse('')).ents.length === 0, 'kosong');
+  // $INSUNITS inci (bawaan template) diabaikan → tebak dari bentang
+  const s3 = dx(0,'SECTION',2,'HEADER',9,'$INSUNITS',70,1,0,'ENDSEC',0,'SECTION',2,'ENTITIES',0,'LINE',8,'0',10,0,20,0,11,12000,21,0,0,'ENDSEC');
+  const b3 = DXFRead.build(DXFRead.parse(s3)); eq(b3.scale, 1); ok(b3.guessed, 'guessed');
+  const big = [0,'SECTION',2,'ENTITIES']; for (let i = 0; i < 150000; i++) big.push(0,'LINE',8,'0',10,i,20,0,11,i,21,1);
+  big.push(0,'ENDSEC'); eq(DXFRead.build(DXFRead.parse(big.join('\r\n'))).ents.length, 150000);
   ok(DXFRead.build(DXFRead.parse('  0\nSECTION\n  2\nENTITIES\n  0\nLINE\n  8\n0\n 10\n0\n 20\n0\n 11\n5000\n 21\n0\n')).ents.length === 1, 'LF + spasi + tanpa EOF');
 });
 if (window.EZ_SAMPLE) test('DXFRead: sampel ezdxf R2010', () => {
@@ -589,6 +595,39 @@ if (window.EZ_SAMPLE) test('DXFRead: sampel ezdxf R2010', () => {
   ok(b.ents.some((e) => e.type === 'text' && e.text === 'Ruang Tamu'), 'MTEXT');
   ok(b.ents.some((e) => e.type === 'text' && e.text === '5000'), 'teks dimensi dari blok');
   ok(b.ents.every((e) => e.layer), 'layer terisi');
+});
+
+test('DWGRead.fromDb: database LibreDWG → entitas sama dengan DXF', () => {
+  const db = {
+    header: { INSUNITS: 6 },
+    tables: {
+      LAYER: { entries: [{ name:'0', colorIndex:7 }, { name:'A-WALL', colorIndex:3, lineType:'Dashed' }, { name:'MATI', colorIndex:5, off:true }] },
+      BLOCK_RECORD: { entries: [
+        { name:'*Model_Space', basePoint:{x:0,y:0,z:0}, entities:[] },
+        { name:'KOL', basePoint:{x:1,y:0,z:0}, entities:[
+          { type:'ARC', layer:'0', center:{x:1,y:0,z:0}, radius:1, startAngle:0, endAngle:Math.PI/2, extrusionDirection:{x:0,y:0,z:1} },
+          { type:'LINE', layer:'0', startPoint:{x:1,y:0,z:0}, endPoint:{x:2,y:0,z:0} } ] } ] },
+    },
+    entities: [
+      { type:'LINE', layer:'A-WALL', startPoint:{x:0,y:0,z:3}, endPoint:{x:2,y:0,z:3} },
+      { type:'LWPOLYLINE', layer:'A-WALL', flag:512, vertices:[{x:0,y:0,bulge:1},{x:2,y:0,bulge:0},{x:2,y:2,bulge:0}] },
+      { type:'TEXT', layer:'0', text:'R\\U+00B2', textHeight:0.2, rotation:Math.PI/6, halign:1, valign:2, startPoint:{x:0,y:0}, endPoint:{x:1,y:1} },
+      { type:'MTEXT', layer:'0', text:'A\\PB', textHeight:0.25, insertionPoint:{x:0,y:5,z:0}, attachmentPoint:1, direction:{x:1,y:0,z:0} },
+      { type:'INSERT', layer:'BLKL', name:'KOL', insertionPoint:{x:100,y:0,z:0}, xScale:-1, yScale:1, rotation:0, attribs:[] },
+      { type:'CIRCLE', layer:'MATI', center:{x:0,y:0,z:0}, radius:1, isInPaperSpace:true },
+      { type:'HATCH', layer:'0' },
+    ],
+  };
+  const b = DXFRead.build(DWGRead.fromDb(db));
+  eq(b.scale, 1000);
+  ok(b.layers.find((l) => l.name === 'MATI').visible === false && b.layers.find((l) => l.name === 'A-WALL').ltype === 'DASHED', 'layer');
+  ok(!byType(b.ents, 'circle').length, 'paper space dilewati');
+  const pl = byType(b.ents, 'pline')[0]; ok(pl.closed && pl.pts.some((p) => p.y < -999), 'lwpolyline 512 + bulge');
+  const t = b.ents.find((e) => e.type === 'text' && e.text === 'R²'); ok(t && t.align === 'mc' && t.p.x === 1000 && t.rot === 30, JSON.stringify(t));
+  ok(b.ents.filter((e) => e.type === 'text').length === 3, 'MTEXT 2 baris');
+  const a = byType(b.ents, 'arc')[0]; ok(a.layer === 'BLKL', 'layer 0 ikut INSERT'); eq(a.c.x, 100000, 1e-6); eq(a.a0, 90, 1e-6); eq(a.a1, 180, 1e-6);
+  const l = byType(b.ents, 'line').find((x) => x.layer === 'BLKL'); eq(Math.min(l.a.x, l.b.x), 99000, 1e-6);
+  eq(b.skipped, 1);
 });
 
 const failed = results.filter(r => r.startsWith('FAIL')).length;
