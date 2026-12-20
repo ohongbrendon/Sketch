@@ -38,8 +38,39 @@ def pre(dom: str, id_: str) -> str:
     return html.unescape(m.group(1)) if m else ""
 
 
+def make_ezdxf_sample() -> None:
+    """DXF gaya AutoCAD (R2010) untuk uji tombol Buka: ditulis sebagai tests/out/ezdxf_sample.js."""
+    import io
+    import ezdxf
+    doc = ezdxf.new("R2010", setup=True)
+    doc.header["$INSUNITS"] = 4
+    doc.layers.add("A-WALL", color=3)
+    doc.layers.add("A-TEXT", color=2)
+    msp = doc.modelspace()
+    msp.add_lwpolyline([(0, 0), (6000, 0), (6000, 4000), (0, 4000)], close=True, dxfattribs={"layer": "A-WALL"})
+    msp.add_lwpolyline([(0, 0, 0, 0, 0.5), (1000, 0)], format="xyseb", dxfattribs={"layer": "A-WALL"})
+    msp.add_line((0, 0), (0, 5000))
+    msp.add_line((1000, 0), (1000, 5000))
+    msp.add_line((2000, 0), (2000, 5000))
+    msp.add_circle((3000, 2000), 300)
+    msp.add_mtext("Ruang Tamu", dxfattribs={"layer": "A-TEXT", "char_height": 250, "insert": (2000, 2000)})
+    msp.add_text("K1", height=200, dxfattribs={"layer": "A-TEXT", "insert": (500, 500)})
+    blk = doc.blocks.new("KOL")
+    blk.add_circle((0, 0), 150)
+    blk.add_line((-150, 0), (150, 0))
+    msp.add_blockref("KOL", (6000, 4000), dxfattribs={"rotation": 45})
+    dim = msp.add_linear_dim(base=(0, -800), p1=(0, 0), p2=(5000, 0), override={"dimlfac": 1, "dimtxt": 250})
+    dim.render()
+    buf = io.StringIO()
+    doc.write(buf)
+    out = ROOT / "out"
+    out.mkdir(exist_ok=True)
+    (out / "ezdxf_sample.js").write_text("window.EZ_SAMPLE = " + json.dumps(buf.getvalue()) + ";\n", encoding="utf-8")
+
+
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
+    make_ezdxf_sample()
     dom = dump_dom(ROOT / "tests.html")
     out = pre(dom, "out")
     print(out or "(no output: script error?)")

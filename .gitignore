@@ -4,3 +4,4 @@ __pycache__/
 *.xlsx
 *.dxf
 .superpowers/
+tests/out/

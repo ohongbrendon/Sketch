@@ -29,9 +29,11 @@
     return Object.is(r, -0) ? '0' : String(r);
   };
 
-  function write(doc) {
+  // opts.embed: sisipkan data sketsa asli sebagai komentar 999 (dibaca lagi oleh tombol Buka; AutoCAD mengabaikannya)
+  function write(doc, opts) {
     const L = [];
     const g = (code, val) => { L.push(String(code), String(val)); };
+    if (opts && opts.embed && root.DXFRead) for (const c of root.DXFRead.embedLines(doc)) g(999, c);
 
     g(0, 'SECTION'); g(2, 'HEADER');
     g(9, '$ACADVER'); g(1, 'AC1009');
