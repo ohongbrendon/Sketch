@@ -470,6 +470,15 @@ test('View3D.project preset', () => {
   ok(cam.s > 0 && isFinite(cam.ox) && isFinite(cam.oy), JSON.stringify(cam));
 });
 
+test('F3: garis layer AS di bidang tampak bukan as denah', () => {
+  const d = JSON.parse(JSON.stringify(doc3d));
+  d.ents.push({ id:50, layer:'AS', type:'line', a:P(2500,-500), b:P(2500,8000), wp:'E1' });
+  const el = d.planes.find((p) => p.id === 'E1');
+  const ax = Space.elevRefs(d, el).filter((r) => r.ref === 'axis');
+  ok(!ax.some((r) => r.src === 50), 'garis tampak tidak jadi rujukan as');
+  ok(DXF.writeArs(d, 'L0').axes === 1, 'ARS hanya as denah: ' + DXF.writeArs(d, 'L0').axes);
+});
+
 const failed = results.filter(r => r.startsWith('FAIL')).length;
 results.push(failed ? `FAIL ${failed}/${results.length}` : `PASS ${results.length}/${results.length}`);
 document.getElementById('out').textContent = results.join('\n');

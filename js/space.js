@@ -89,7 +89,7 @@
     const out = [];
     let s0 = 0, s1 = len;
     for (const e of doc.ents) {
-      if (!isAxis(e)) continue;
+      if (!isAxis(e) || !(e.wp === '*' || isLevel(plane(doc, e.wp)))) continue;     // as denah saja
       const r = { x: e.b.x - e.a.x, y: e.b.y - e.a.y }, q = { x: B.u.x, y: B.u.y };
       const den = r.x * q.y - r.y * q.x;
       if (Math.abs(den) < 1e-9) continue;                               // sejajar

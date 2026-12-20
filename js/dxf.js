@@ -213,7 +213,7 @@
         rooms++;
       } else if (e.type === 'text' && onLevel(e) && KUSEN_RE.test(String(e.text).trim().toUpperCase())) {
         text('A-KUSEN', e.p, e.h, String(e.text).trim().toUpperCase()); kusen++;
-      } else if (isAxisLine(e)) {
+      } else if (isAxisLine(e) && (!planes.length || !e.wp || e.wp === '*' || planes.some((p) => p.id === e.wp && p.kind === 'level'))) {
         g(0, 'LINE'); g(100, 'AcDbEntity'); g(8, 'AS'); g(100, 'AcDbLine');
         g(10, num(e.a.x)); g(20, num(e.a.y)); g(30, 0); g(11, num(e.b.x)); g(21, num(e.b.y)); g(31, 0); axes++;
       }

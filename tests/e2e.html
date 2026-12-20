@@ -470,6 +470,45 @@ async function run() {
     click('#undo');
     ok(S3.plane(doc(), el.id) && S3.plane(doc(), doc().wp), 'undo mengembalikan tampak');
 
+    // ===== F1. undo tidak memindah bidang aktif & membersihkan pilihan =====
+    setPlane(L0);
+    click('[data-tool=line]');
+    typeCmd('30,30'); typeCmd('@1,0'); click('#cancelBtn');
+    setPlane(lv1.id);
+    const vLT1 = w.__sketch.view.s;
+    click('[data-tool=select]');
+    stroke([sxy(0, 0), sxy(0, 0)]);
+    ok(w.__sketch.sel.length > 0, 'ada pilihan di LT1');
+    click('#undo');
+    ok(doc().wp === lv1.id, 'undo tetap di LT1', doc().wp);
+    ok(w.__sketch.view.s === vLT1, 'tampilan tidak berubah');
+    ok(w.__sketch.sel.every((id) => { const e = doc().ents.find((x) => x.id === id); return e && (e.wp === lv1.id || e.wp === '*'); }), 'pilihan hanya objek bidang aktif');
+    click('#selClear');
+
+    // ===== F2. hapus tampak aktif → tampilan denah dipulihkan =====
+    const vPlan = Object.assign({}, w.__sketch.view);
+    click('[data-tool=ucs]');
+    stroke([sxy(6000, -1500), sxy(6000, -1500)]);
+    ok(S3.plane(doc(), doc().wp).kind === 'elev', 'di tampak lagi');
+    click('#levelBtn');
+    d.querySelector(`#levelList [data-del="${doc().wp}"]`).click();
+    click('#levelClose');
+    ok(S3.plane(doc(), doc().wp).kind === 'level', 'kembali ke denah');
+    const vNow = w.__sketch.view;
+    ok(Math.abs(vNow.s - vPlan.s) < 1e-9 && Math.abs(vNow.ox - vPlan.ox) < 1e-6, 'tampilan denah dipulihkan', JSON.stringify([vNow, vPlan]));
+    click('#undo');
+
+    // ===== F4. tinggi diketik dalam mm =====
+    setPlane(L0);
+    click('[data-tool=select]');
+    stroke([sxy(0, 0), sxy(0, 0)]);
+    w.prompt = () => '3500';
+    click('#selHgt');
+    const c35 = doc().ents.find((e) => e.type === 'col' && e.wp === L0 && e.c.x === 0 && e.c.y === 0);
+    ok(c35.hgt === 3500, 'tinggi 3500 dibaca mm', c35.hgt);
+    w.prompt = () => '';
+    click('#selHgt'); click('#selClear');
+
     // ===== 47. ekspor STR multi lantai =====
     const st3 = w.DXF.writeStr(doc());
     ok(st3.levels === 2 && st3.cols === 7, 'STR 2 lantai 7 kolom', JSON.stringify([st3.levels, st3.cols]));

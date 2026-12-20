@@ -199,19 +199,24 @@
     if (draft) { cancelDraft(); return; }
     if (!undoStack.length) return toast('Tidak ada yang di-undo');
     redoStack.push(JSON.stringify(doc));
+    const wp = doc.wp;
     doc = JSON.parse(undoStack.pop());
-    afterDocSwap(); toast('Undo');
+    afterDocSwap(wp); toast('Undo');
   }
   function redo() {
     if (!redoStack.length) return toast('Tidak ada yang di-redo');
     undoStack.push(JSON.stringify(doc));
+    const wp = doc.wp;
     doc = JSON.parse(redoStack.pop());
-    afterDocSwap(); toast('Redo');
+    afterDocSwap(wp); toast('Redo');
   }
-  function afterDocSwap() {
+  // prevWp: bidang yang sedang dilihat sebelum undo/redo — tetap di bidang itu bila masih ada
+  function afterDocSwap(prevWp) {
+    if (prevWp && Space.plane(doc, prevWp)) doc.wp = prevWp;
     Space.migrate(doc);
     refsCache = null; scene3d = null;
-    for (const id of [...selIds]) if (!entById(id)) selIds.delete(id);
+    if (prevWp && doc.wp !== prevWp) { chain = null; if (views[doc.wp]) Object.assign(view, views[doc.wp]); else fitAll(); }
+    for (const id of [...selIds]) { const e = entById(id); if (!e || !inPlane(e)) selIds.delete(id); }
     if (sel != null && !selIds.has(sel)) sel = selIds.size ? [...selIds].pop() : null;
     if (lastId != null && !entById(lastId)) lastId = null;
     if (!doc.layers.find((l) => l.name === doc.cur)) doc.cur = doc.layers[0].name;
@@ -235,6 +240,12 @@
     const v = parseFloat(m[1]);
     const u = (m[2] || def || settings.units).toLowerCase();
     return u === 'm' ? v * 1000 : u === 'cm' ? v * 10 : v;
+  }
+  // meter untuk tinggi/elevasi; angka tanpa satuan > 100 dianggap mm (mis. "3500")
+  function parseMeters(str) {
+    const v = parseSigned(str, 'm');
+    if (v == null) return null;
+    return !/[a-z]/i.test(String(str)) && Math.abs(v) > 100000 ? v / 1000 : v;
   }
   function parseLen(str, def) { const v = parseSigned(str, def); return v > 0 ? v : null; }
   const unitLabel = () => settings.units;
@@ -1672,8 +1683,8 @@
     const ans = prompt(`Tinggi (m). Kosongkan = otomatis sampai lantai di atasnya (${(Space.height(doc, Object.assign({}, e0, { hgt: 0 })) / 1000).toFixed(2)} m):`,
                        e0.hgt > 0 ? String(e0.hgt / 1000) : '');
     if (ans == null) return;
-    const v = String(ans).trim() ? parseLen(ans, 'm') : 0;
-    if (v == null) return toast('Tinggi tidak valid');
+    const v = String(ans).trim() ? parseMeters(ans) : 0;
+    if (v == null || v < 0) return toast('Tinggi tidak valid');
     const ids = new Set(ents.map((e) => e.id));
     commit(() => {
       doc.ents = doc.ents.map((e) => {
@@ -1854,7 +1865,7 @@
       if (ez) ez.onclick = () => {
         const ans = prompt(`Elevasi ${p.name} (m):`, String(p.z / 1000));
         if (ans == null) return;
-        const z = parseSigned(ans, 'm');
+        const z = parseMeters(ans);
         if (z == null) return toast('Elevasi tidak valid');
         if (Space.levels(doc).some((l) => l.id !== p.id && Math.abs(l.z - z) < 1)) return toast('Sudah ada lantai di elevasi itu');
         commit(() => { Space.plane(doc, p.id).z = z; }); buildLevels();
@@ -1863,11 +1874,12 @@
         if (!canDel) return;
         if (count && !confirm(`Hapus ${p.name} beserta ${count} objeknya?`)) return;
         selIds.clear(); sel = null;
+        const wasActive = p.id === doc.wp;
         commit(() => {
           doc.planes = doc.planes.filter((x) => x.id !== p.id);
           doc.ents = doc.ents.filter((e) => e.wp !== p.id);
         });
-        if (!views[doc.wp]) fitAll();
+        if (wasActive) { chain = null; if (views[doc.wp]) Object.assign(view, views[doc.wp]); else fitAll(); }
         buildLevels(); refreshUI(); render();
       };
       box.appendChild(row);
@@ -1885,7 +1897,7 @@
     if (doc.planes.some((p) => p.name === n)) return toast('Nama sudah dipakai');
     const ans = prompt('Elevasi (m):', String((top.z + step) / 1000));
     if (ans == null) return;
-    const z = parseSigned(ans, 'm');
+    const z = parseMeters(ans);
     if (z == null) return toast('Elevasi tidak valid');
     if (L.some((l) => Math.abs(l.z - z) < 1)) return toast('Sudah ada lantai di elevasi itu');
     const pl = { id: Space.newId(doc, 'level'), kind: 'level', name: n, z };
