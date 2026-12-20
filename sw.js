@@ -1,10 +1,10 @@
 // Service worker Sketsa DXF: aplikasi tetap jalan tanpa internet.
 // Strategi: ambil dari cache dulu (cepat & offline), sambil mengunduh versi baru di belakang layar
 // untuk dipakai saat aplikasi dibuka berikutnya. Naikkan VERSION bila daftar FILES berubah.
-const VERSION = 'sketsa-dxf-v3';
+const VERSION = 'sketsa-dxf-v4';
 const FILES = [
   './', './index.html', './manifest.webmanifest',
-  './js/geom.js', './js/dxf.js', './js/edit.js', './js/gridas.js', './js/arch.js', './js/app.js',
+  './js/geom.js', './js/dxf.js', './js/edit.js', './js/gridas.js', './js/arch.js', './js/space.js', './js/view3d.js', './js/app.js',
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon.svg',
 ];
 

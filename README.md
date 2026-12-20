@@ -26,7 +26,7 @@ Aplikasi diunggah sekali ke GitHub Pages (https gratis), lalu di-*install* di ta
 4. Repo → **Settings → Pages** → Source: *Deploy from a branch*, Branch: `main` / `(root)` → Save. Tunggu 1–2 menit.
 5. Di tablet buka Chrome: `https://<nama-akun>.github.io/sketsa-dxf/` → menu ⋮ → **Instal aplikasi** / *Tambahkan ke layar utama*.
 
-**Update versi baru:** jalankan lagi `python tools/buat_dist.py` (nomor versi di `sw.js` naik otomatis), unggah ulang isi `dist/` (timpa file lama). Di tablet, buka aplikasi sambil online → muncul pesan "Versi baru sudah diunduh" → tutup & buka lagi.
+**Update versi baru:** di VS Code → Source Control → Commit → Sync (repo GitHub ohongbrendon/Sketch, Pages dari `main`). Atau jalankan `python tools/buat_dist.py` lalu unggah ulang isi `dist/`. Di tablet, buka aplikasi sambil online → muncul pesan "Versi baru sudah diunduh" → tutup & buka lagi.
 
 Catatan:
 - Gambar tersimpan di tablet (penyimpanan browser), **tidak** ikut ke GitHub. Gambar dari alamat lain (mis. `http://10.x.x.x:8000`) tidak terbawa — ekspor DXF dulu.
@@ -64,6 +64,11 @@ Catatan:
 | Ruang | alat **Ruang** → ketuk di dalam ruangan yang tertutup dinding/garis → isi nama. Luas (m², diukur di sumbu dinding) tampil otomatis. Ketuk ruang yang sama lagi, atau Pilih → *Nama ruang*, untuk ganti nama. Layer RUANG |
 | Kolom | alat **Kolom** → ketik ukuran di kotak bawah (`300x300`, atau `400` untuk bujur sangkar) → ketuk pusat kolom (snap ke perpotongan). Atau **Grid as** → *Kolom di semua perpotongan as*. Layer KOLOM |
 | Kode kusen | alat **Teks** → ketuk di dekat dinding → chip P1/P2/P3/J1/J2/BV1 (atau ketik kode lain: P, PJ, J, BV, JL, D, W… + nomor) |
+| Lantai | tombol **Lantai** → *+ Lantai baru* (nama = kode story ETABS, elevasi dalam m). Pilih bidang aktif di daftar sebelah tombol Lantai: "Denah BASE (+0.00)", "Denah LT1 (+4.00)", … Objek yang digambar masuk ke lantai aktif. Dinding & kolom lantai di bawahnya tampak samar dan bisa di-snap. Grid as tampil di semua lantai |
+| Tinggi | dinding & kolom otomatis setinggi jarak ke lantai di atasnya (lantai teratas 3,5 m). Ubah: Pilih → *Tinggi* (kosongkan = otomatis) |
+| Ke lantai | Pilih objek → *Ke lantai…* → pilih lantai (salin; centang *Pindah* untuk memindah) — praktis untuk lantai tipikal |
+| Tampak (UCS) | alat **Tampak** → di denah, ketuk garis as / garis / dinding → bidang gambar berputar jadi tampak vertikal di garis itu (kiri→kanan = arah +X / +Y). Garis level tiap lantai, garis as yang memotong, serta kolom & dinding di garis itu tampil samar & bisa di-snap. Ketik koordinat seperti biasa: `x,y` = (jarak sepanjang garis, Z). Kembali ke denah lewat daftar bidang |
+| 3D | tombol **3D** → putar dengan pena / 1 jari, geser & zoom 2 jari; tombol Atas / Depan / Samping / Iso; *Kembali 2D* |
 | Ekspor | tombol **DXF** → pilih: *DXF untuk AutoCAD* (semua objek), *Untuk /arsdxf* (`…_ARS.dxf`), *Untuk /strdxf* (`…_STR.dxf`) |
 
 Toggle: **Snap** (ujung/tengah/pusat/perpotongan ✕), **Ortho** (0/90°), **15°** (sudut kelipatan 15°), **Grid** (pembulatan titik & panjang mengikuti zoom; lihat "step" di status bar).
@@ -71,22 +76,23 @@ Pengaturan ⚙: ukuran 1 kotak grid (mm), satuan tampilan m/mm, satuan angka dim
 
 DXF: format R12 (AC1009), entitas LINE, POLYLINE, CIRCLE, ARC, TEXT (style STANDARD, termasuk rata tengah), jenis garis CONTINUOUS/CENTER/DASHED per layer. Dimensi diekspor sebagai LINE + TEXT (exploded, tidak asosiatif), layer ikut dengan warnanya. Huruf non-ASCII (², °, ×) ditulis sebagai kode \U+XXXX yang dibaca AutoCAD.
 
+DXF 3D: objek denah berada di Z = elevasi lantainya; dinding (garis muka) & kolom diberi *thickness* setinggi elemen, jadi di AutoCAD dari atas tampak sama seperti denah dan di 3D (VIEW → SW Isometric, VISUALSTYLES) tampak berdiri. Objek di bidang tampak ditulis 3D (garis/polyline 3D, lingkaran/busur/teks dengan OCS).
 DXF dinding: garis muka kiri-kanan (LINE) per layer dinding. Kolom: POLYLINE tertutup + SOLID (terisi). Ruang: POLYLINE tertutup + TEXT nama + TEXT luas.
 
 ## Ekspor untuk skill
-**/arsdxf** — `…_ARS.dxf` (R2000) berisi: ruang sebagai LWPOLYLINE tertutup (layer A-RUANG), nama ruang (A-RUANG-NAMA, huruf besar), kode kusen (A-KUSEN), garis as (AS). Dibaca langsung oleh `sketsa_dxf.py` skill arsdxf:
+**/arsdxf** — `…_ARS.dxf` (R2000), untuk **lantai yang sedang aktif** (ekspor per lantai), berisi: ruang sebagai LWPOLYLINE tertutup (layer A-RUANG), nama ruang (A-RUANG-NAMA, huruf besar), kode kusen (A-KUSEN), garis as (AS). Dibaca langsung oleh `sketsa_dxf.py` skill arsdxf:
 ```
 python arsdxf.py template INPUT_ARS.xlsx
 python sketsa_dxf.py sketsa-…_ARS.dxf INPUT_ARS.xlsx      # isi sheet RUANG, BUKAAN, GRID
 ```
 Catatan: skill arsdxf butuh `pip install shapely`.
 
-**/strdxf** — `…_STR.dxf` (R12) berisi garis as (layer AS) + label bubble (AS-BUBBLE) + kolom (KOLOM). Isi ke INPUT_STR.xlsx dengan skrip di proyek ini:
+**/strdxf** — `…_STR.dxf` (R12) berisi garis as (layer AS) + label bubble (AS-BUBBLE) + kolom semua lantai (KOLOM, dengan elevasi & tinggi) + daftar lantai (TEXT `KODE=elevasi_mm` di layer LANTAI). Isi ke INPUT_STR.xlsx dengan skrip di proyek ini:
 ```
 python strdxf.py template INPUT_STR.xlsx
-python tools/sketsa_ke_str.py sketsa-…_STR.dxf INPUT_STR.xlsx --level-bawah BASE --level-atas LT1 [--tipe K1] [--ganti]
+python tools/sketsa_ke_str.py sketsa-…_STR.dxf INPUT_STR.xlsx [--tipe K1] [--ganti]
 ```
-Sheet GRID (label dari bubble) dan KOLOM (ID C1.., X, Y, Dim X/Y, rotasi) terisi; `--ganti` mengosongkan isi lama dulu. Pastikan kode level ada di sheet LANTAI dan tipe kolom di TIPE_KOLOM.
+Sheet LANTAI (kode yang belum ada ditambahkan, elevasi dalam m), GRID (label dari bubble) dan KOLOM (ID C1.., X, Y, level bawah/atas dari elevasi kolom, Dim X/Y, rotasi) terisi; `--ganti` mengosongkan GRID/KOLOM lama dulu. Kolom di lantai teratas belum punya level atas → tambahkan lantai atap di aplikasi (atau isi `--level-atas`). DXF lama tanpa daftar lantai perlu `--level-bawah BASE --level-atas LT1`. Pastikan tipe kolom ada di TIPE_KOLOM.
 
 ## Tes
 - `python tests/run_tests.py` — tes geometri + validasi DXF dengan ezdxf.
