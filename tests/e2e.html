@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>e2e</title>
+<style>iframe{width:1200px;height:800px;border:0}</style></head>
+<body>
+<pre id="out">running</pre>
+<pre id="dxf"></pre>
+<pre id="ars"></pre>
+<pre id="str"></pre>
+<script>
+localStorage.clear();
+const out = [];
+const ok = (cond, name, extra = '') => out.push((cond ? 'ok   ' : 'FAIL ') + name + (cond ? '' : ' :: ' + extra));
+const f = document.createElement('iframe');
+f.src = '../index.html';
+document.body.appendChild(f);
+f.onload = () => setTimeout(run, 100);
+
+async function run() {
+  try {
+    const w = f.contentWindow, d = w.document;
+    const cv = d.getElementById('cv');
+    const r = cv.getBoundingClientRect();
+    const fire = (type, id, kind, x, y, buttons) => cv.dispatchEvent(new w.PointerEvent(type, {
+      pointerId: id, pointerType: kind, clientX: r.left + x, clientY: r.top + y,
+      button: type === 'pointermove' ? -1 : 0, buttons, bubbles: true, cancelable: true, isPrimary: true,
+    }));
+    const stroke = (pts, id = 2, kind = 'pen') => {
+      fire('pointerdown', id, kind, pts[0][0], pts[0][1], 1);
+      for (const [x, y] of pts.slice(1)) fire('pointermove', id, kind, x, y, 1);
+      const l = pts[pts.length - 1];
+      fire('pointerup', id, kind, l[0], l[1], 0);
+    };
+    const click = (sel) => d.querySelector(sel).click();
+    const doc = () => w.__sketch.doc;
+
+    // 1. garis hampir datar → lurus horizontal (polar 15°)
+    stroke([[200, 500], [300, 503], [400, 507]]);
+    let e = doc().ents[0];
+    ok(e && e.type === 'line' && Math.abs(e.a.y - e.b.y) < 1e-6, 'garis diluruskan', JSON.stringify(e));
+
+    // 2. garis berikutnya dimulai dekat ujung → menyambung tepat
+    stroke([[405, 504], [406, 400], [408, 300]]);
+    const e2 = doc().ents[1];
+    ok(e2 && Math.hypot(e2.a.x - e.b.x, e2.a.y - e.b.y) < 1e-6, 'garis menyambung di ujung', JSON.stringify(e2));
+    ok(e2 && Math.abs(e2.a.x - e2.b.x) < 1e-6, 'garis kedua vertikal', JSON.stringify(e2));
+
+    // 3. coretan bebas melingkar → lingkaran
+    click('[data-tool=free]');
+    const circ = [];
+    for (let i = 0; i <= 48; i++) { const t = i / 48 * 2 * Math.PI; circ.push([700 + 80 * Math.cos(t) + (i % 3) - 1, 400 + 80 * Math.sin(t)]); }
+    stroke(circ);
+    const c = doc().ents[2];
+    ok(c && c.type === 'circle', 'lingkaran dikenali', JSON.stringify(c && c.type));
+
+    // 4. ketuk 2 jari → undo lingkaran
+    fire('pointerdown', 10, 'touch', 600, 600, 1);
+    fire('pointerdown', 11, 'touch', 650, 600, 1);
+    fire('pointerup', 10, 'touch', 600, 600, 0);
+    fire('pointerup', 11, 'touch', 650, 600, 0);
+    ok(doc().ents.length === 2, 'ketuk 2 jari = undo', 'count ' + doc().ents.length);
+
+    // 5. telapak menempel saat menggambar → tetap menggambar, tidak undo
+    click('[data-tool=line]');
+    fire('pointerdown', 12, 'touch', 900, 700, 1);
+    stroke([[200, 200], [350, 200]]);
+    fire('pointerup', 12, 'touch', 900, 700, 0);
+    ok(doc().ents.length === 3, 'telapak diabaikan', 'count ' + doc().ents.length);
+
+    // 6. ketuk pena tanpa gerak → tidak membuat objek
+    stroke([[500, 150], [500, 150]]);
+    ok(doc().ents.length === 3, 'ketuk tanpa gerak diabaikan', 'count ' + doc().ents.length);
+
+    // 7. polyline: 3 ketukan + ketuk ulang titik akhir
+    click('[data-tool=pline]');
+    stroke([[100, 700], [100, 700]]);
+    stroke([[200, 700], [200, 700]]);
+    stroke([[200, 620], [200, 620]]);
+    stroke([[200, 620], [200, 620]]);
+    const pl = doc().ents[3];
+    ok(pl && pl.type === 'pline' && pl.pts.length === 3, 'polyline 3 titik', JSON.stringify(pl));
+
+    // 8. busur 3 titik
+    click('[data-tool=arc]');
+    stroke([[900, 300], [900, 300]]);
+    stroke([[1000, 200], [1000, 200]]);
+    stroke([[1100, 300], [1100, 300]]);
+    const ar = doc().ents[4];
+    ok(ar && ar.type === 'arc', 'busur dibuat', JSON.stringify(ar));
+
+    // 9. persegi
+    click('[data-tool=rect]');
+    stroke([[300, 100], [350, 130], [450, 160]]);
+    const rc = doc().ents[5];
+    ok(rc && rc.type === 'pline' && rc.closed && rc.pts.length === 4, 'persegi', JSON.stringify(rc));
+
+    // 10. pilih + hapus
+    click('[data-tool=select]');
+    stroke([[300, 200], [300, 200]]);
+    ok(!d.getElementById('selBar').classList.contains('hidden'), 'objek terpilih');
+    click('#selDel');
+    ok(doc().ents.length === 5, 'hapus objek', 'count ' + doc().ents.length);
+
+    // 11. autosave
+    const saved = JSON.parse(w.localStorage.getItem('sketchdxf.doc'));
+    ok(saved && saved.ents.length === 5, 'autosave');
+
+    // 12. DXF
+    const s = w.DXF.write(doc());
+    ok((s.match(/\r\nLINE\r\n/g) || []).length === 2, 'DXF 2 LINE');
+    // 13. layer baru otomatis jadi layer aktif
+    w.prompt = () => 'DENAH';
+    click('#layerBtn'); click('#layerAdd');
+    ok(doc().cur === 'DENAH', 'layer baru aktif', doc().cur);
+
+    // 14. sisip teks
+    click('[data-tool=text]');
+    stroke([[600, 150], [600, 150]]);
+    const tp = d.getElementById('textPanel');
+    ok(!tp.classList.contains('hidden'), 'dialog teks terbuka');
+    d.getElementById('txtIn').value = 'Kolom K1';
+    d.getElementById('txtH').value = '0.3';
+    click('#textOk');
+    let t = doc().ents.find((x) => x.type === 'text');
+    ok(t && t.text === 'Kolom K1' && Math.abs(t.h - 300) < 1e-9 && t.layer === 'DENAH', 'teks disisipkan', JSON.stringify(t));
+    ok(tp.classList.contains('hidden'), 'dialog tertutup');
+
+    // 15. edit teks: pilih lalu ketuk lagi
+    click('[data-tool=select]');
+    stroke([[615, 145], [615, 145]]);
+    ok(w.__sketch && !d.getElementById('selText').classList.contains('hidden'), 'tombol Edit teks muncul');
+    stroke([[615, 145], [615, 145]]);
+    ok(!tp.classList.contains('hidden') && d.getElementById('txtIn').value === 'Kolom K1', 'ketuk lagi = edit');
+    d.getElementById('txtIn').value = 'Kolom K2';
+    d.querySelector('[data-rot="90"]').click();
+    click('#textOk');
+    t = doc().ents.find((x) => x.type === 'text');
+    ok(t.text === 'Kolom K2' && t.rot === 90, 'teks diedit', JSON.stringify(t));
+
+    // 16. undo edit teks
+    click('#undo');
+    t = doc().ents.find((x) => x.type === 'text');
+    ok(t.text === 'Kolom K1', 'undo edit teks', t.text);
+
+    // 17. pindah layer lewat daftar
+    click('#selLayer');
+    const rows = d.querySelectorAll('#pickList .row');
+    ok(rows.length === 2, 'daftar layer tampil', rows.length);
+    rows[0].click();
+    t = doc().ents.find((x) => x.type === 'text');
+    ok(t.layer === '0', 'pindah ke layer 0', t.layer);
+
+    // 18. ganti layer aktif
+    click('#layerBtn');
+    d.querySelector('#layerList .row .radio').click();
+    ok(doc().cur === '0', 'layer aktif diganti', doc().cur);
+
+    // 19. ganti layer aktif dari daftar di toolbar
+    const ls = d.getElementById('layerSel');
+    ok(ls.options.length === 2, 'daftar layer toolbar', ls.options.length);
+    ls.value = 'DENAH'; ls.dispatchEvent(new w.Event('change'));
+    ok(doc().cur === 'DENAH', 'layer aktif dari toolbar', doc().cur);
+
+    // 20. dimensi pada garis pertama (200,500)-(400,500)
+    click('[data-tool=dim]');
+    stroke([[201, 501], [201, 501]]);
+    stroke([[399, 499], [399, 499]]);
+    stroke([[300, 450], [300, 450]]);
+    const dm = doc().ents.find((x) => x.type === 'dim');
+    ok(dm && Math.abs(w.Geom.dist(dm.a, dm.b) - 4000) < 1e-6 && dm.off > 0 && dm.layer === 'DENAH', 'dimensi dibuat', JSON.stringify(dm));
+    ok(dm && w.Geom.dimParts(dm, 'mm').text.value === '4000', 'label dimensi 4000');
+
+    // 21. alat penghapus: gosok melintasi garis vertikal x=400
+    const nBefore = doc().ents.length;
+    click('[data-tool=erase]');
+    stroke([[380, 400], [390, 400], [410, 400], [420, 400]]);
+    const vert = doc().ents.find((x) => x.type === 'line' && Math.abs(x.a.x - x.b.x) < 1e-6);
+    ok(!vert && doc().ents.length === nBefore - 1, 'penghapus menghapus garis', 'count ' + doc().ents.length);
+
+    // 22. undo mengembalikan
+    click('#undo');
+    ok(doc().ents.length === nBefore, 'undo hapus', 'count ' + doc().ents.length);
+
+    // 23. tombol samping S Pen = hapus, di alat Garis
+    click('[data-tool=line]');
+    const side = (type, x, y, buttons, button) => cv.dispatchEvent(new w.PointerEvent(type, {
+      pointerId: 3, pointerType: 'pen', clientX: r.left + x, clientY: r.top + y, button, buttons, bubbles: true, cancelable: true }));
+    side('pointerdown', 380, 400, 2, 2);
+    side('pointermove', 420, 400, 2, -1);
+    side('pointerup', 420, 400, 0, 2);
+    ok(doc().ents.length === nBefore - 1 && !doc().ents.some((x) => x.type === 'line' && Math.abs(x.a.x - x.b.x) < 1e-6 && x.a.x > 6000),
+       'tombol samping menghapus, tidak menggambar', 'count ' + doc().ents.length);
+
+    // 24. edit teks dimensi
+    click('[data-tool=select]');
+    w.prompt = () => 'L1';
+    stroke([[300, 451], [300, 451]]);
+    stroke([[300, 451], [300, 451]]);
+    const dm2 = doc().ents.find((x) => x.type === 'dim');
+    ok(dm2 && dm2.text === 'L1', 'teks dimensi diedit', JSON.stringify(dm2 && dm2.text));
+
+    // ===== 25. ketik panjang (alat Garis) =====
+    w.prompt = () => null;
+    click('[data-tool=line]');
+    stroke([[600, 560], [600, 560]]);                              // ketuk = titik awal
+    const hov = (x, y) => cv.dispatchEvent(new w.PointerEvent('pointermove', {
+      pointerId: 9, pointerType: 'pen', clientX: r.left + x, clientY: r.top + y, buttons: 0, bubbles: true }));
+    hov(700, 561);                                                // arahkan ke kanan
+    ok(!d.getElementById('cmdBar').classList.contains('hidden'), 'kotak ketik muncul');
+    const cmd = (v) => { d.getElementById('cmdIn').value = v; click('#cmdOk'); };
+    const n25 = doc().ents.length;
+    cmd('4.5');
+    let tl = doc().ents[doc().ents.length - 1];
+    ok(tl.type === 'line' && Math.abs(w.Geom.dist(tl.a, tl.b) - 4500) < 1e-6 && Math.abs(tl.a.y - tl.b.y) < 1e-9 && tl.b.x > tl.a.x,
+       'ketik 4.5 → garis 4500 ke kanan', JSON.stringify(tl));
+    cmd('3<90');
+    let tl2 = doc().ents[doc().ents.length - 1];
+    ok(Math.abs(tl2.a.x - tl.b.x) < 1e-6 && Math.abs(tl2.b.y - tl2.a.y - 3000) < 1e-6, 'ketik 3<90 → naik 3000 menyambung', JSON.stringify(tl2));
+    cmd('@-4.5,0');
+    let tl3 = doc().ents[doc().ents.length - 1];
+    ok(Math.abs(tl3.b.x - tl.a.x) < 1e-6 && Math.abs(tl3.b.y - tl2.b.y) < 1e-6, 'ketik @-4.5,0', JSON.stringify(tl3));
+    ok(doc().ents.length === n25 + 3, '3 garis dari ketikan');
+    const base = tl.a;                                            // titik dunia awal
+    const scr = (p) => { const v = w.__sketch.view; return [p.x * v.s + v.ox, v.oy - p.y * v.s]; };
+
+    // ===== 26. pilih + copy =====
+    click('[data-tool=select]');
+    const mid = scr({ x: base.x + 2250, y: base.y });
+    stroke([mid, mid]);
+    ok(w.__sketch.sel.length === 1 && w.__sketch.sel[0] === tl.id, 'pilih garis 4.5', JSON.stringify(w.__sketch.sel));
+    click('#selCopy');
+    const b0 = scr(base), b1 = scr({ x: base.x, y: base.y - 1000 });
+    stroke([b0, b0]); stroke([b1, b1]);
+    const cp = doc().ents[doc().ents.length - 1];
+    ok(cp.id !== tl.id && Math.abs(cp.a.y - (base.y - 1000)) < 1e-6 && Math.abs(w.Geom.dist(cp.a, cp.b) - 4500) < 1e-6, 'copy turun 1000', JSON.stringify(cp));
+    click('#doneBtn');
+
+    // ===== 27. rotate 90 via ketik =====
+    click('#selRot');
+    stroke([b0, b0]);
+    cmd('90');
+    let rt = doc().ents.find((x) => x.id === tl.id);
+    ok(Math.abs(rt.a.x - rt.b.x) < 1e-6 && Math.abs(rt.b.y - rt.a.y - 4500) < 1e-6, 'rotate 90', JSON.stringify(rt));
+
+    // ===== 28. mirror =====
+    const nm = doc().ents.length;
+    click('#selMir');
+    const m1 = scr({ x: base.x - 1000, y: base.y }), m2 = scr({ x: base.x - 1000, y: base.y + 2000 });
+    stroke([m1, m1]); stroke([m2, m2]);
+    const mr = doc().ents[doc().ents.length - 1];
+    ok(doc().ents.length === nm + 1 && Math.abs(mr.a.x - (base.x - 2000)) < 1e-6, 'mirror', JSON.stringify(mr));
+
+    // ===== 29. offset =====
+    click('#selClear');
+    const cmid = scr({ x: base.x + 2250, y: base.y - 1000 });
+    stroke([cmid, cmid]);
+    click('#selOff');
+    d.getElementById('cmdIn').value = '0.5';
+    const offSide = scr({ x: base.x + 2250, y: base.y - 1300 });
+    stroke([offSide, offSide]);
+    const of = doc().ents[doc().ents.length - 1];
+    ok(of.type === 'line' && Math.abs(of.a.y - (base.y - 1500)) < 1e-6, 'offset 0.5 ke bawah', JSON.stringify(of));
+
+    // ===== 30. pilih kotak =====
+    click('#selClear');
+    stroke([[5, 5], [600, 300], [1195, 795]]);
+    ok(w.__sketch.sel.length >= 5, 'pilih kotak', w.__sketch.sel.length);
+    click('#selClear');
+
+    // ===== 31. trim & extend =====
+    click('[data-tool=line]');
+    stroke([[900, 640], [1000, 640], [1100, 640]]);
+    stroke([[950, 600], [950, 680]]);
+    stroke([[1050, 600], [1050, 680]]);
+    stroke([[880, 600], [880, 680]]);
+    const nt = doc().ents.length;
+    click('[data-tool=trim]');
+    stroke([[1000, 640], [1000, 640]]);
+    ok(doc().ents.length === nt + 1, 'trim memecah garis', doc().ents.length - nt);
+    const tolW = 2 / w.__sketch.view.s;
+    const wpt = (x, y) => { const v = w.__sketch.view; return { x: (x - v.ox) / v.s, y: (v.oy - y) / v.s }; };
+    ok(!doc().ents.some((e) => w.Geom.hitTest(wpt(1000, 640), e, tolW)), 'bagian tengah hilang');
+    click('[data-tool=extend]');
+    stroke([[903, 640], [903, 640]]);
+    const left = doc().ents.find((e) => e.type === 'line' && Math.abs(e.a.y - e.b.y) < 1e-6 && w.Geom.hitTest(wpt(925, 640), e, tolW));
+    ok(left && Math.abs(Math.min(left.a.x, left.b.x) - wpt(880, 0).x) < 1e-6, 'extend ke garis x=880', JSON.stringify(left));
+
+    // ===== 32. grid as =====
+    click('#gridBtn');
+    d.getElementById('gX').value = '2x6000';
+    d.getElementById('gY').value = '5000';
+    click('#gMake');
+    const gen = () => doc().ents.filter((e) => e.gen === 'gridas');
+    ok(gen().length === 19, 'grid as 19 objek', gen().length);
+    const asL = doc().layers.find((l) => l.name === 'AS');
+    ok(asL && asL.ltype === 'CENTER', 'layer AS center');
+    ok(gen().filter((e) => e.type === 'text').map((e) => e.text).join(',') === '1,2,3,A,B', 'label as');
+    click('#gridBtn'); click('#gMake');
+    ok(gen().length === 19, 'buat ulang mengganti grid lama', gen().length);
+
+    // ===== 34. kolom di semua perpotongan as (gambar baru) =====
+    const dxfOld = w.DXF.write(doc());
+    ok(dxfOld.includes('\r\nTEXT\r\n') && dxfOld.includes('Kolom K1'), 'DXF berisi TEXT');
+    w.confirm = () => true;
+    click('#setBtn'); click('#newBtn');
+    ok(doc().ents.length === 0, 'gambar baru kosong', doc().ents.length);
+    click('#gridBtn');
+    d.getElementById('gX').value = '2x6000'; d.getElementById('gY').value = '5000';
+    click('#gMake');
+    click('#gridBtn');
+    d.getElementById('gColB').value = '400x400';
+    click('#gCols');
+    const cols = () => doc().ents.filter((e) => e.type === 'col');
+    ok(cols().length === 6, 'kolom di 6 perpotongan as', cols().length);
+    ok(cols().every((c) => c.bx === 400 && c.by === 400 && c.layer === 'KOLOM'), 'ukuran & layer kolom');
+    click('#gridBtn'); click('#gCols');
+    ok(cols().length === 6, 'tidak dobel kolom', cols().length);
+
+    // ===== 35. dinding (ketik koordinat) + pertemuan T =====
+    click('[data-tool=wall]');
+    ok(!d.getElementById('wallTLabel').classList.contains('hidden'), 'pilihan tebal dinding tampil');
+    const wt = d.getElementById('wallT'); wt.value = '200'; wt.dispatchEvent(new w.Event('change'));
+    const typeCmd = (v) => { d.getElementById('cmdIn').value = v; click('#cmdOk'); };
+    typeCmd('0,0'); typeCmd('@12,0'); typeCmd('@0,5'); typeCmd('@-12,0'); typeCmd('0,0');
+    click('#doneBtn');
+    const walls = () => doc().ents.filter((e) => e.type === 'wall');
+    ok(walls().length === 1 && walls()[0].closed && walls()[0].pts.length === 4 && walls()[0].t === 200, 'dinding kotak tertutup', JSON.stringify(walls()));
+    typeCmd('6,0'); typeCmd('@0,5'); click('#doneBtn');
+    ok(walls().length === 2, 'dinding tengah', walls().length);
+    const faces = w.Arch.wallFaces(walls(), 1);
+    // kotak: 8 muka; muka dalam bawah & atas terpotong oleh dinding tengah → +2; dinding tengah: 2 muka
+    ok(faces.length === 12, 'muka dinding dengan pertemuan T', faces.length);
+
+    // ===== 36. ruang (deteksi otomatis) =====
+    const sxy = (x, y) => { const v = w.__sketch.view; return [x * v.s + v.ox, v.oy - y * v.s]; };
+    click('[data-tool=room]');
+    w.prompt = () => 'Kantor';
+    stroke([sxy(3000, 2500), sxy(3000, 2500)]);
+    w.prompt = () => 'Gudang';
+    stroke([sxy(9000, 2500), sxy(9000, 2500)]);
+    const rooms = () => doc().ents.filter((e) => e.type === 'room');
+    ok(rooms().length === 2, '2 ruang terdeteksi', rooms().length);
+    const arR = rooms().map((r) => Math.round(Math.abs(w.Arch.area(r.pts)) / 1e6)).join(',');
+    ok(arR === '30,30', 'luas ruang 30 m²', arR + ' ' + JSON.stringify(rooms().map((r) => r.pts)));
+    w.prompt = () => 'Kantor Utama';
+    stroke([sxy(3000, 2500), sxy(3000, 2500)]);
+    ok(rooms().length === 2 && rooms()[0].name === 'Kantor Utama', 'ketuk ruang lama = ganti nama', rooms().map((r) => r.name));
+
+    // ===== 37. kode kusen lewat chip =====
+    click('[data-tool=text]');
+    stroke([sxy(3000, -400), sxy(3000, -400)]);
+    click('[data-kusen=P1]');
+    click('#textOk');
+    ok(doc().ents.some((e) => e.type === 'text' && e.text === 'P1'), 'teks kusen P1');
+
+    // ===== 38. snap perpotongan =====
+    click('[data-tool=line]');
+    typeCmd('20,0'); typeCmd('@6,6'); click('#cancelBtn');
+    typeCmd('21,4'); typeCmd('@4,-4'); click('#cancelBtn');
+    const [ix, iy] = sxy(22500, 2500);
+    stroke([[ix + 3, iy + 2], [ix + 3, iy - 80], [ix + 3, iy - 160]]);
+    const lx = doc().ents[doc().ents.length - 1];
+    ok(lx.type === 'line' && Math.abs(lx.a.x - 22500) < 1e-6 && Math.abs(lx.a.y - 2500) < 1e-6, 'snap ke perpotongan garis', JSON.stringify(lx));
+    click('#cancelBtn');
+
+    // ===== 39. ekspor skill =====
+    click('#exportBtn');
+    ok(!d.getElementById('exportPanel').classList.contains('hidden'), 'menu ekspor terbuka');
+    w.prompt = () => null;
+    click('#exArs');
+    const ars = w.DXF.writeArs(doc()), str = w.DXF.writeStr(doc());
+    ok(ars.rooms === 2 && ars.kusen === 1 && ars.axes === 5, 'isi ekspor ARS', JSON.stringify([ars.rooms, ars.kusen, ars.axes]));
+    ok(str.cols === 6 && str.axes === 5, 'isi ekspor STR', JSON.stringify([str.cols, str.axes]));
+    document.getElementById('ars').textContent = JSON.stringify(ars.text);
+    document.getElementById('str').textContent = JSON.stringify(str.text);
+    click('#exportClose');
+
+    // ===== 33. foto latar + skala =====
+    const pc = document.createElement('canvas'); pc.width = 200; pc.height = 100;
+    const g2 = pc.getContext('2d'); g2.fillStyle = '#a33'; g2.fillRect(0, 0, 200, 100);
+    const within = (pr, ms, what) => Promise.race([pr, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout ' + what)), ms))]);
+    document.getElementById('out').textContent = out.join('\n') + '\n... foto';
+    const blob = await within(new Promise((res) => pc.toBlob(res, 'image/png')), 3000, 'toBlob');
+    await within(w.__sketch.setPhotoFile(new File([blob], 'x.png', { type: 'image/png' })), 8000, 'setPhotoFile');
+    ok(doc().bg && doc().bg.w > 0, 'foto dipasang', JSON.stringify(doc().bg));
+    const w0 = doc().bg.w;
+    click('#photoBtn'); click('#phCal');
+    const dPx = 200, readMm = dPx / w.__sketch.view.s;
+    w.prompt = () => String(readMm * 2.5 / 1000);   // ukuran sebenarnya 2.5× (dalam m)
+    w.confirm = () => false;
+    stroke([[300, 300], [300, 300]]); stroke([[500, 300], [500, 300]]);
+    ok(Math.abs(doc().bg.w / w0 - 2.5) < 1e-6, 'skala foto ×2.5', doc().bg.w / w0);
+
+    const s2 = w.DXF.write(doc());
+    ok(s2.includes('\r\nTEXT\r\n') && s2.includes('Kantor Utama') && s2.includes('\r\nSOLID\r\n'), 'DXF berisi ruang & kolom');
+    document.getElementById('dxf').textContent = JSON.stringify(s2);
+  } catch (err) {
+    out.push('FAIL exception :: ' + err.stack);
+  }
+  const failed = out.filter((x) => x.startsWith('FAIL')).length;
+  out.push(failed ? `FAIL ${failed}/${out.length}` : `PASS ${out.length}/${out.length}`);
+  document.getElementById('out').textContent = out.join('\n');
+}
+</script>
+</body></html>

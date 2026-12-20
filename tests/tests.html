@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>tests</title></head>
+<body>
+<pre id="out"></pre>
+<pre id="dxf"></pre>
+<pre id="ars"></pre>
+<pre id="str"></pre>
+<script src="../js/geom.js"></script>
+<script src="../js/dxf.js"></script>
+<script src="../js/edit.js"></script>
+<script src="../js/gridas.js"></script>
+<script src="../js/arch.js"></script>
+<script>
+const results = [];
+function test(name, fn) {
+  try { fn(); results.push('ok   ' + name); }
+  catch (e) { results.push('FAIL ' + name + ' :: ' + e.message); }
+}
+function eq(a, b, eps = 1e-6) {
+  if (Math.abs(a - b) > eps) throw new Error(`expected ${b}, got ${a}`);
+}
+function ok(v, msg) { if (!v) throw new Error(msg || 'not truthy'); }
+const P = (x, y) => ({ x, y });
+
+test('dist', () => eq(Geom.dist(P(0,0), P(3,4)), 5));
+
+test('constrainAngle 90', () => {
+  const r = Geom.constrainAngle(P(0,0), P(10,1), 90);
+  eq(r.x, Math.hypot(10,1), 1e-6); eq(r.y, 0, 1e-9);
+});
+test('constrainAngle 15', () => {
+  const r = Geom.constrainAngle(P(0,0), P(10,2.9), 15);
+  eq(Math.atan2(r.y, r.x) * 180 / Math.PI, 15, 1e-6);
+});
+
+test('findSnap end beats grid', () => {
+  const ents = [{ id:1, layer:'0', type:'line', a:P(0,0), b:P(1003,0) }];
+  const s = Geom.findSnap(P(1001,2), ents, 10, 1000);
+  ok(s && s.kind === 'end', JSON.stringify(s)); eq(s.pt.x, 1003);
+});
+test('findSnap mid', () => {
+  const ents = [{ id:1, layer:'0', type:'line', a:P(0,0), b:P(100,0) }];
+  const s = Geom.findSnap(P(51,1), ents, 5, null);
+  ok(s && s.kind === 'mid'); eq(s.pt.x, 50);
+});
+test('findSnap grid', () => {
+  const s = Geom.findSnap(P(998,3), [], 10, 1000);
+  ok(s && s.kind === 'grid'); eq(s.pt.x, 1000); eq(s.pt.y, 0);
+});
+test('findSnap none', () => ok(Geom.findSnap(P(500,500), [], 10, 1000) === null));
+test('findSnap skips hidden layers', () => {
+  const ents = [{ id:1, layer:'H', type:'line', a:P(0,0), b:P(100,0) }];
+  ok(Geom.findSnap(P(1,1), ents, 5, null, new Set(['H'])) === null);
+});
+
+test('recognizeCircle circle', () => {
+  const pts = [];
+  for (let i = 0; i <= 40; i++) { const t = i / 40 * 2 * Math.PI; pts.push(P(10 + 50*Math.cos(t) + (i%2?0.5:-0.5), 20 + 50*Math.sin(t))); }
+  const c = Geom.recognizeCircle(pts);
+  ok(c, 'null'); eq(c.r, 50, 1); eq(c.c.x, 10, 1); eq(c.c.y, 20, 1);
+});
+test('recognizeCircle L-shape', () => {
+  const pts = [];
+  for (let i = 0; i <= 20; i++) pts.push(P(0, 100 - i*5));
+  for (let i = 0; i <= 20; i++) pts.push(P(i*5, 0));
+  ok(Geom.recognizeCircle(pts) === null);
+});
+
+test('arcFrom3 collinear', () => ok(Geom.arcFrom3(P(0,0), P(1,1), P(2,2)) === null));
+test('arcFrom3 half circle', () => {
+  const a = Geom.arcFrom3(P(10,0), P(0,10), P(-10,0));
+  eq(a.c.x, 0); eq(a.c.y, 0); eq(a.r, 10); eq(a.a0, 0); eq(a.a1, 180);
+});
+test('arcFrom3 clockwise is normalized to CCW', () => {
+  const a = Geom.arcFrom3(P(-10,0), P(0,10), P(10,0));
+  eq(a.a0, 0); eq(a.a1, 180);
+});
+
+test('simplify noisy line', () => {
+  const pts = [];
+  for (let i = 0; i < 100; i++) pts.push(P(i, (i % 2) * 0.2));
+  eq(Geom.simplify(pts, 1).length, 2);
+});
+
+test('setLineLength', () => {
+  const e = Geom.setLineLength({ id:1, layer:'0', type:'line', a:P(0,0), b:P(3,4) }, 10);
+  eq(e.b.x, 6); eq(e.b.y, 8);
+});
+
+test('hitTest line', () => {
+  const e = { type:'line', a:P(0,0), b:P(100,0) };
+  ok(Geom.hitTest(P(50,2), e, 3)); ok(!Geom.hitTest(P(50,5), e, 3));
+});
+test('hitTest circle & arc', () => {
+  ok(Geom.hitTest(P(10,0), { type:'circle', c:P(0,0), r:10 }, 1));
+  const arc = { type:'arc', c:P(0,0), r:10, a0:0, a1:90 };
+  ok(Geom.hitTest(P(0,10), arc, 1)); ok(!Geom.hitTest(P(0,-10), arc, 1));
+});
+test('moveEnt copies', () => {
+  const e = { type:'line', a:P(0,0), b:P(1,1) };
+  const m = Geom.moveEnt(e, 5, 5);
+  eq(m.a.x, 5); eq(e.a.x, 0);
+});
+
+test('hitTest text', () => {
+  const t = { type:'text', p:P(0,0), text:'ABCD', h:100, rot:0 };   // lebar ~240
+  ok(Geom.hitTest(P(120,50), t, 5)); ok(!Geom.hitTest(P(120,300), t, 5)); ok(!Geom.hitTest(P(400,50), t, 5));
+});
+test('hitTest rotated text', () => {
+  const t = { type:'text', p:P(0,0), text:'ABCD', h:100, rot:90 };
+  ok(Geom.hitTest(P(-50,120), t, 5)); ok(!Geom.hitTest(P(120,50), t, 5));
+});
+test('moveEnt text', () => {
+  const m = Geom.moveEnt({ type:'text', p:P(1,2), text:'x', h:1, rot:0 }, 10, 10);
+  eq(m.p.x, 11); eq(m.p.y, 12);
+});
+test('DXF text escape', () => {
+  ok(DXF.escapeText('Luas 20m²') === 'Luas 20m\\U+00B2');
+  ok(DXF.escapeText('a\nb') === 'a b');
+});
+
+test('dimParts horizontal', () => {
+  const d = { type:'dim', a:P(0,0), b:P(4500,0), off:1000, h:200, text:'' };
+  const parts = Geom.dimParts(d, 'mm');
+  eq(parts.lines.length, 5);                       // 2 garis bantu, 1 garis dimensi, 2 tick
+  ok(parts.text.value === '4500', parts.text.value);
+  eq(parts.text.rot, 0); eq(parts.text.p.x, 2250); ok(parts.text.p.y > 1000);
+});
+test('dimParts vertical reads from left', () => {
+  const d = { type:'dim', a:P(0,3000), b:P(0,0), off:500, h:200, text:'' };
+  const parts = Geom.dimParts(d, 'm');
+  ok(parts.text.value === '3.00', parts.text.value);
+  eq(parts.text.rot, 90);
+});
+test('dimParts override text', () => {
+  ok(Geom.dimParts({ type:'dim', a:P(0,0), b:P(10,0), off:5, h:2, text:'L' }, 'mm').text.value === 'L');
+});
+test('hitTest dim & moveEnt', () => {
+  const d = { type:'dim', a:P(0,0), b:P(1000,0), off:300, h:100, text:'' };
+  ok(Geom.hitTest(P(500,300), d, 10)); ok(!Geom.hitTest(P(500,-300), d, 10));
+  const m = Geom.moveEnt(d, 10, 0); eq(m.a.x, 10); eq(m.b.x, 1010);
+});
+test('segHitsEnt for eraser', () => {
+  const ln = { type:'line', a:P(0,0), b:P(100,0) };
+  ok(Geom.segHitsEnt(P(50,-50), P(50,50), ln, 1));     // goresan memotong garis
+  ok(!Geom.segHitsEnt(P(150,-50), P(150,50), ln, 1));
+});
+
+// ---- Edit ----
+const L = (ax, ay, bx, by) => ({ type:'line', layer:'0', a:P(ax,ay), b:P(bx,by) });
+test('rotateEnt line 90', () => {
+  const r = Edit.rotateEnt(L(0,0,10,0), P(0,0), 90);
+  eq(r.b.x, 0); eq(r.b.y, 10);
+});
+test('rotateEnt arc & text', () => {
+  const a = Edit.rotateEnt({ type:'arc', c:P(0,0), r:5, a0:0, a1:90 }, P(0,0), 90);
+  eq(a.a0, 90); eq(a.a1, 180);
+  const t = Edit.rotateEnt({ type:'text', p:P(10,0), text:'A', h:1, rot:0 }, P(0,0), 90);
+  eq(t.p.y, 10); eq(t.rot, 90);
+});
+test('mirrorEnt across Y axis', () => {
+  const m = Edit.mirrorEnt(L(1,0,5,2), P(0,0), P(0,10));
+  eq(m.a.x, -1); eq(m.b.x, -5); eq(m.b.y, 2);
+  const a = Edit.mirrorEnt({ type:'arc', c:P(0,0), r:5, a0:0, a1:90 }, P(0,0), P(0,10));
+  eq(a.a0, 90); eq(a.a1, 180);
+  const d = Edit.mirrorEnt({ type:'dim', a:P(0,0), b:P(10,0), off:5, h:1, text:'' }, P(0,0), P(0,10));
+  eq(d.off, -5);
+});
+test('offsetEnt line side', () => {
+  const o = Edit.offsetEnt(L(0,0,10,0), 2, P(5,-7));
+  eq(o.a.y, -2); eq(o.b.y, -2);
+});
+test('offsetEnt circle in/out', () => {
+  eq(Edit.offsetEnt({ type:'circle', c:P(0,0), r:10 }, 2, P(20,0)).r, 12);
+  eq(Edit.offsetEnt({ type:'circle', c:P(0,0), r:10 }, 2, P(1,0)).r, 8);
+  ok(Edit.offsetEnt({ type:'circle', c:P(0,0), r:1 }, 2, P(0,0)) === null);
+});
+test('offsetEnt closed rect inward', () => {
+  const rc = { type:'pline', closed:true, pts:[P(0,0), P(10,0), P(10,6), P(0,6)] };
+  const o = Edit.offsetEnt(rc, 1, P(5,3));
+  eq(o.pts[0].x, 1); eq(o.pts[0].y, 1); eq(o.pts[2].x, 9); eq(o.pts[2].y, 5);
+});
+test('trim line between two crossings', () => {
+  const tgt = L(0,0,10,0);
+  const res = Edit.trimAt(tgt, P(5,0), [L(3,-1,3,1), L(7,-1,7,1)]);
+  eq(res.length, 2); eq(res[0].b.x, 3); eq(res[1].a.x, 7);
+});
+test('trim line end segment', () => {
+  const res = Edit.trimAt(L(0,0,10,0), P(9,0), [L(7,-1,7,1)]);
+  eq(res.length, 1); eq(res[0].a.x, 0); eq(res[0].b.x, 7);
+});
+test('trim line without crossing deletes', () => {
+  eq(Edit.trimAt(L(0,0,10,0), P(5,0), [L(20,-1,20,1)]).length, 0);
+});
+test('trim circle by line → arc', () => {
+  const res = Edit.trimAt({ type:'circle', c:P(0,0), r:10 }, P(0,10), [L(-20,0,20,0)]);
+  eq(res.length, 1); ok(res[0].type === 'arc'); eq(res[0].a0, 180); eq(res[0].a1, 0);
+});
+test('trim pline segment explodes', () => {
+  const rc = { type:'pline', layer:'0', closed:true, pts:[P(0,0), P(10,0), P(10,10), P(0,10)] };
+  const res = Edit.trimAt(rc, P(5,0), [L(3,-1,3,1), L(7,-1,7,1)]);
+  eq(res.length, 5);   // 3 sisi utuh + 2 potongan
+});
+test('extend line to boundary', () => {
+  const e = Edit.extendAt(L(0,0,5,0), P(4.5,0), [L(8,-2,8,2)]);
+  eq(e.b.x, 8); eq(e.a.x, 0);
+  ok(Edit.extendAt(L(0,0,5,0), P(4.5,0), [L(8,1,8,2)]) === null);
+});
+test('extend line to circle', () => {
+  const e = Edit.extendAt(L(0,0,5,0), P(0.5,0), [{ type:'circle', c:P(20,0), r:3 }, L(-6,-2,-6,2)]);
+  eq(e.a.x, -6);
+});
+
+// ---- Grid as ----
+test('GridAs.parseSpacing', () => {
+  const s = GridAs.parseSpacing('3x6000, 4500', (v) => parseFloat(v));
+  ok(JSON.stringify(s) === '[6000,6000,6000,4500]', JSON.stringify(s));
+  ok(GridAs.parseSpacing('6000, abc', parseFloat) === null);
+});
+test('GridAs.alpha', () => { ok(GridAs.alpha(0) === 'A' && GridAs.alpha(25) === 'Z' && GridAs.alpha(26) === 'AA'); });
+test('GridAs.make', () => {
+  const ents = GridAs.make({ xs:[6000,4500], ys:[5000], ext:1500, r:400, h:300, dimH:200, xLabel:'num', both:false, dims:true });
+  const axes = ents.filter((e) => e.role === 'axis');
+  eq(axes.length, 5);                                  // 3 X + 2 Y
+  const labels = ents.filter((e) => e.type === 'text').map((e) => e.text).join(',');
+  ok(labels === '1,2,3,A,B', labels);
+  eq(ents.filter((e) => e.type === 'dim').length, 4);  // 2 rantai X + total X + 1 Y
+  const top = ents.find((e) => e.type === 'circle'); eq(top.c.y, 5000 + 1800 + 400);   // ext diperbesar agar muat 2 baris dimensi
+  const dimsX = ents.filter((e) => e.type === 'dim' && e.a.y === 5000).map((e) => e.off);
+  ok(Math.max(...dimsX) + 3 * 200 <= 1800, 'dimensi tidak menabrak bubble');
+});
+test('text mc hit', () => {
+  const t = { type:'text', p:P(0,0), text:'A', h:100, rot:0, align:'mc' };
+  ok(Geom.hitTest(P(0,0), t, 1)); ok(Geom.hitTest(P(-25,-45), t, 1)); ok(!Geom.hitTest(P(0,80), t, 1));
+});
+
+// ---- Arch: dinding, ruang, kolom ----
+const near = (segs, a, b, e = 1e-6) => segs.some((f) =>
+  (Geom.dist(f.a, a) < e && Geom.dist(f.b, b) < e) || (Geom.dist(f.a, b) < e && Geom.dist(f.b, a) < e));
+test('wallFaces straight wall with caps', () => {
+  const f = Arch.wallFaces([{ id:1, type:'wall', pts:[P(0,0), P(1000,0)], closed:false, t:200 }]);
+  eq(f.length, 4);
+  ok(near(f, P(0,100), P(1000,100)) && near(f, P(0,-100), P(1000,-100)), JSON.stringify(f));
+});
+test('wallFaces closed box miters', () => {
+  const f = Arch.wallFaces([{ id:1, type:'wall', pts:[P(0,0), P(4000,0), P(4000,3000), P(0,3000)], closed:true, t:200 }]);
+  eq(f.length, 8);
+  ok(near(f, P(100,100), P(3900,100)) && near(f, P(-100,-100), P(4100,-100)), 'muka dalam/luar');
+});
+test('wallFaces T junction trims & cuts', () => {
+  const host = { id:1, type:'wall', pts:[P(0,0), P(4000,0)], closed:false, t:200 };
+  const inc = { id:2, type:'wall', pts:[P(2000,2000), P(2000,0)], closed:false, t:100 };
+  const f = Arch.wallFaces([host, inc]);
+  // dinding masuk berhenti di muka atas host (y=100), tanpa tutup ujung bawah
+  ok(near(f, P(2050,2000), P(2050,100)) && near(f, P(1950,2000), P(1950,100)), 'muka dinding masuk');
+  // muka atas host terpotong 1950..2050
+  ok(near(f, P(0,100), P(1950,100)) && near(f, P(2050,100), P(4000,100)), 'muka host terpotong');
+  ok(near(f, P(0,-100), P(4000,-100)), 'muka bawah host utuh');
+  ok(!f.some((s) => Math.abs(s.a.y - 0) < 1e-6 && Math.abs(s.b.y - 0) < 1e-6 && Math.abs(s.a.x - 2000) < 60), 'tanpa tutup di T');
+});
+test('mergeWall joins and closes', () => {
+  const w1 = { id:1, type:'wall', pts:[P(0,0), P(4000,0), P(4000,3000)], closed:false, t:150 };
+  const r = Arch.mergeWall({ type:'wall', pts:[P(4000,3000), P(0,3000), P(0,0)], closed:false, t:150 }, [w1]);
+  ok(r.removed[0] === 1 && r.wall.closed && r.wall.pts.length === 4, JSON.stringify(r));
+});
+test('findRoom in 2-room plan', () => {
+  const segs = [[P(0,0),P(8000,0)],[P(8000,0),P(8000,5000)],[P(8000,5000),P(0,5000)],[P(0,5000),P(0,0)],[P(4000,0),P(4000,5000)],[P(4000,5000),P(4000,6000)]];
+  const r = Arch.findRoom(P(6000,2500), segs);
+  ok(r, 'null'); eq(Math.abs(Arch.area(r)), 4000*5000);
+  ok(Arch.findRoom(P(9000,2500), segs) === null, 'di luar');
+});
+test('findRoom with T touching mid-wall', () => {
+  const segs = [[P(0,0),P(6000,0)],[P(6000,0),P(6000,4000)],[P(6000,4000),P(0,4000)],[P(0,4000),P(0,0)],[P(3000,4000),P(3000,1500)]];
+  const r = Arch.findRoom(P(1000,1000), segs);
+  eq(Math.abs(Arch.area(r)), 6000*4000);       // dinding menggantung tidak membagi ruang
+});
+test('labelPoint inside L shape', () => {
+  const L = [P(0,0),P(4000,0),P(4000,1000),P(1000,1000),P(1000,4000),P(0,4000)];
+  ok(Arch.inside(Arch.labelPoint(L), L));
+});
+test('gridIntersections', () => {
+  const xs = [0, 6000, 12000].map((x) => ({ a:P(x,-1000), b:P(x,6000) }));
+  const ys = [0, 5000].map((y) => ({ a:P(-1000,y), b:P(13000,y) }));
+  eq(Arch.gridIntersections(xs.concat(ys)).length, 6);
+});
+test('col hit & snap', () => {
+  const c = { id:9, type:'col', layer:'0', c:P(0,0), bx:300, by:300, rot:0 };
+  ok(Geom.hitTest(P(100,100), c, 1)); ok(!Geom.hitTest(P(300,0), c, 1));
+  const s = Geom.findSnap(P(149,151), [c], 10, null); ok(s && s.kind === 'end', JSON.stringify(s));
+});
+
+// ---- DXF ----
+const sampleDoc = {
+  layers: [{ name:'0', color:7, visible:true }, { name:'my layer', color:1, visible:false }, { name:'AS', color:1, visible:true, ltype:'CENTER' }],
+  cur: '0', gridMm: 1000,
+  ents: [
+    { id:1, layer:'0', type:'line', a:P(0,0), b:P(1000,0) },
+    { id:2, layer:'my layer', type:'pline', pts:[P(0,0), P(100,0), P(100,100)], closed:true },
+    { id:3, layer:'0', type:'circle', c:P(50,50), r:25 },
+    { id:4, layer:'0', type:'arc', c:P(0,0), r:10, a0:0, a1:180 },
+    { id:5, layer:'my layer', type:'text', p:P(10,20), text:'Kolom K1 30×30', h:250, rot:90 },
+    { id:6, layer:'DIM', type:'dim', a:P(0,0), b:P(4500,0), off:1000, h:200, text:'' },
+    { id:7, layer:'AS', type:'text', p:P(0,0), text:'A', h:300, rot:0, align:'mc' },
+    { id:8, layer:'DINDING', type:'wall', pts:[P(0,0), P(4000,0), P(4000,3000), P(0,3000)], closed:true, t:150 },
+    { id:9, layer:'KOLOM', type:'col', c:P(0,0), bx:300, by:300, rot:0 },
+    { id:10, layer:'RUANG', type:'room', pts:[P(0,0), P(4000,0), P(4000,3000), P(0,3000)], name:'Kantor', lp:P(2000,1500), h:250 },
+    { id:11, layer:'0', type:'text', p:P(2000,100), text:'P1', h:200, rot:0 },
+    { id:12, layer:'AS', type:'line', a:P(0,-1000), b:P(0,4000), gen:'gridas' },
+  ],
+  dimUnits: 'mm',
+};
+test('DXF.layerName', () => {
+  ok(DXF.layerName('my layer') === 'MY_LAYER'); ok(DXF.layerName('') === '0');
+});
+test('DXF.write basics', () => {
+  const s = DXF.write(sampleDoc);
+  ok(s.includes('AC1009')); ok(s.includes('\r\nLINE\r\n')); ok(s.includes('MY_LAYER'));
+  ok(s.trim().endsWith('EOF'));
+});
+test('DXF.writeArs', () => {
+  const r = DXF.writeArs(sampleDoc);
+  ok(r.rooms === 1 && r.kusen === 1 && r.axes === 1, JSON.stringify([r.rooms, r.kusen, r.axes]));
+  ok(r.text.includes('LWPOLYLINE') && r.text.includes('AC1015'));
+});
+test('DXF.writeStr', () => {
+  const r = DXF.writeStr(sampleDoc);
+  ok(r.cols === 1 && r.axes === 1, JSON.stringify([r.cols, r.axes]));
+});
+document.getElementById('ars').textContent = JSON.stringify(DXF.writeArs(sampleDoc).text);
+document.getElementById('str').textContent = JSON.stringify(DXF.writeStr(sampleDoc).text);
+document.getElementById('dxf').textContent = (() => { try { return JSON.stringify(DXF.write(sampleDoc)); } catch (e) { return ''; } })();
+
+const failed = results.filter(r => r.startsWith('FAIL')).length;
+results.push(failed ? `FAIL ${failed}/${results.length}` : `PASS ${results.length}/${results.length}`);
+document.getElementById('out').textContent = results.join('\n');
+</script>
+</body></html>

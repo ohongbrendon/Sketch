@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#16191e">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<title>Sketsa DXF</title>
+<style>
+  :root {
+    --bg: #16191e; --bar: #20242b; --btn: #2b3038; --btn-on: #2f6fdb; --txt: #e6e8eb; --mut: #9aa3ad;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--txt);
+    font: 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden; overscroll-behavior: none; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #app { display: flex; flex-direction: column; height: 100%; }
+  #bar { display: flex; gap: 6px 6px; align-items: center; padding: 5px 8px; background: var(--bar);
+    border-bottom: 1px solid #000; flex-wrap: wrap; }
+  .grp { display: flex; gap: 3px; padding-right: 5px; border-right: 1px solid #3a404a; }
+  .grp.end { border-right: 0; }
+  .brk { flex-basis: 100%; height: 0; }
+  button { background: var(--btn); color: var(--txt); border: 0; border-radius: 7px;
+    min-width: 42px; height: 40px; padding: 0 10px; font: inherit; white-space: nowrap; cursor: pointer; }
+  button .i { font-size: 17px; display: block; line-height: 1; }
+  button.tool, button.tg { display: flex; flex-direction: column; align-items: center; justify-content: center;
+    font-size: 11px; gap: 2px; padding: 0 6px; }
+  button.on { background: var(--btn-on); }
+  button:active { filter: brightness(1.3); }
+  button:disabled { opacity: .45; }
+  button.primary { background: #1f8a4c; }
+  #layerSel { height: 40px; min-width: 110px; max-width: 170px; font-size: 14px; }
+  #layerBtn .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  #stage { position: relative; flex: 1; min-height: 0; }
+  #cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  #status { display: flex; gap: 16px; padding: 5px 10px; background: var(--bar); color: var(--mut);
+    font-size: 12.5px; border-top: 1px solid #000; white-space: nowrap; overflow: hidden; }
+  #status b { color: var(--txt); font-weight: 600; }
+  #hint { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  #float { position: absolute; right: 12px; bottom: 12px; display: flex; gap: 8px; }
+  #float button { height: 48px; font-size: 15px; box-shadow: 0 2px 8px #0008; }
+  #cmdBar { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 6px; align-items: center;
+    background: var(--bar); padding: 6px; border-radius: 10px; box-shadow: 0 4px 14px #000a; }
+  #cmdBar label { color: var(--mut); font-size: 12.5px; padding: 0 4px; }
+  #cmdIn { width: 150px; height: 40px; font-size: 16px; }
+  #cmdBar button { min-width: 40px; padding: 0 8px; font-size: 16px; }
+  .hidden { display: none !important; }
+  .panel { position: absolute; top: 8px; right: 8px; width: min(400px, 94vw); max-height: calc(100% - 16px);
+    overflow: auto; background: var(--bar); border: 1px solid #000; border-radius: 10px; padding: 12px;
+    box-shadow: 0 6px 24px #000a; user-select: none; touch-action: pan-y; }
+  .panel h3 { margin: 0 0 10px; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
+  .panel p.note { color: var(--mut); font-size: 12.5px; line-height: 1.5; margin: 10px 0 0; }
+  .row { display: flex; align-items: center; gap: 6px; padding: 6px 0; border-bottom: 1px solid #2d323a; }
+  .row:last-child { border-bottom: 0; }
+  .row .name { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .row.cur .name { font-weight: 700; color: #7fb2ff; }
+  .row .radio { width: 18px; text-align: center; color: var(--mut); flex: none; }
+  .row.cur .radio { color: #7fb2ff; }
+  .row.click { cursor: pointer; }
+  .row button { min-width: 38px; padding: 0 6px; }
+  #textPanel, #gridPanel { left: 50%; right: auto; transform: translateX(-50%); }
+  .sw { width: 26px; height: 26px; border-radius: 5px; border: 1px solid #000; flex: none; }
+  .pal { display: flex; gap: 5px; flex-wrap: wrap; padding: 6px 0 2px; }
+  .pal .sw { cursor: pointer; }
+  .pal .sw.on { outline: 2px solid #fff; }
+  label.f { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 0; }
+  input, select { background: #15181d; color: var(--txt); border: 1px solid #3a404a; border-radius: 6px;
+    height: 36px; padding: 0 8px; font: inherit; user-select: text; -webkit-user-select: text; }
+  input[type=number] { width: 120px; }
+  input[type=checkbox] { width: 22px; height: 22px; }
+  input[type=range] { width: 170px; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 8px; }
+  #selBar { position: absolute; left: 50%; transform: translateX(-50%); top: 10px; display: flex; gap: 5px;
+    background: var(--bar); padding: 6px; border-radius: 10px; box-shadow: 0 4px 14px #000a; align-items: center;
+    max-width: calc(100% - 20px); flex-wrap: wrap; justify-content: center; }
+  #selBar button { padding: 0 9px; }
+  #selCount { color: var(--mut); font-size: 12.5px; padding: 0 6px; }
+  #toast { position: absolute; left: 50%; bottom: 80px; transform: translateX(-50%); background: #000c;
+    padding: 8px 14px; border-radius: 8px; pointer-events: none; opacity: 0; transition: opacity .25s; z-index: 5; }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="bar">
+    <div class="grp">
+      <button class="tool" data-tool="line"><span class="i">╱</span>Garis</button>
+      <button class="tool" data-tool="pline"><span class="i">⌇</span>Polyline</button>
+      <button class="tool" data-tool="rect"><span class="i">▭</span>Persegi</button>
+      <button class="tool" data-tool="circle"><span class="i">◯</span>Lingkaran</button>
+      <button class="tool" data-tool="arc"><span class="i">◠</span>Busur</button>
+      <button class="tool" data-tool="free"><span class="i">✎</span>Bebas</button>
+      <button class="tool" data-tool="text"><span class="i" style="font-weight:700">T</span>Teks</button>
+      <button class="tool" data-tool="dim"><span class="i">↔</span>Dimensi</button>
+    </div>
+    <div class="grp">
+      <button class="tool" data-tool="wall"><span class="i">▥</span>Dinding</button>
+      <button class="tool" data-tool="room"><span class="i">⌂</span>Ruang</button>
+      <button class="tool" data-tool="col"><span class="i">■</span>Kolom</button>
+    </div>
+    <div class="grp end">
+      <button class="tg" data-tg="snap"><span class="i">⌖</span>Snap</button>
+      <button class="tg" data-tg="ortho"><span class="i">┼</span>Ortho</button>
+      <button class="tg" data-tg="polar"><span class="i">∠</span>15°</button>
+      <button class="tg" data-tg="grid"><span class="i">#</span>Grid</button>
+    </div>
+    <div class="brk"></div>
+    <div class="grp">
+      <button class="tool" data-tool="select"><span class="i">⬚</span>Pilih</button>
+      <button class="tool" data-tool="trim"><span class="i">✂</span>Trim</button>
+      <button class="tool" data-tool="extend"><span class="i">⇥</span>Extend</button>
+      <button class="tool" data-tool="erase"><span class="i">⌫</span>Penghapus</button>
+    </div>
+    <div class="grp">
+      <button id="undo" title="Undo (ketuk 2 jari)"><span class="i">↶</span></button>
+      <button id="redo" title="Redo (ketuk 3 jari)"><span class="i">↷</span></button>
+      <button id="fit" title="Zoom semua"><span class="i">⛶</span></button>
+    </div>
+    <div class="grp">
+      <select id="layerSel" title="Layer aktif"></select>
+      <button id="layerBtn" title="Kelola layer"><span class="sw"></span>☰</button>
+    </div>
+    <div class="grp end">
+      <button class="tool" id="gridBtn"><span class="i">⋕</span>Grid as</button>
+      <button class="tool" id="photoBtn"><span class="i">🖼</span>Foto</button>
+      <button id="setBtn" title="Pengaturan"><span class="i">⚙</span></button>
+      <button id="exportBtn" class="primary">DXF ⤓</button>
+    </div>
+  </div>
+
+  <div id="stage">
+    <canvas id="cv"></canvas>
+    <div id="selBar" class="hidden">
+      <span id="selCount"></span>
+      <button id="selCopy">Copy</button>
+      <button id="selMove">Pindah</button>
+      <button id="selRot">Rotate</button>
+      <button id="selMir">Mirror</button>
+      <button id="selOff">Offset</button>
+      <button id="selLen">Panjang</button>
+      <button id="selText">Edit teks</button>
+      <button id="selLayer">Layer</button>
+      <button id="selDel">Hapus</button>
+      <button id="selClear" title="Batal pilih">✕</button>
+    </div>
+    <div id="cmdBar" class="hidden">
+      <label id="cmdLabel">Panjang</label>
+      <input id="cmdIn" type="text" inputmode="decimal" autocomplete="off" placeholder="4.5">
+      <button id="cmdLt" title="sudut">&lt;</button>
+      <button id="cmdAt" title="relatif">@</button>
+      <button id="cmdComma">,</button>
+      <button id="cmdOk" class="primary">↵</button>
+      <label id="wallTLabel" class="hidden">Tebal
+        <select id="wallT"><option>100</option><option>150</option><option>200</option><option>250</option><option>300</option></select>
+      </label>
+    </div>
+    <div id="float">
+      <button id="lenBtn" class="hidden">Ubah panjang</button>
+      <button id="doneBtn" class="hidden primary">Selesai</button>
+      <button id="cancelBtn" class="hidden">Batal</button>
+    </div>
+    <div id="toast"></div>
+
+    <div id="layerPanel" class="panel hidden">
+      <h3>Layer <button id="layerClose">✕</button></h3>
+      <div id="layerList"></div>
+      <div class="btns"><button id="layerAdd">+ Layer baru</button></div>
+      <p class="note">Ketuk nama layer untuk menjadikannya aktif (●). Tombol garis mengganti jenis garis: — menerus, -·- center (as), - - putus-putus.</p>
+    </div>
+
+    <div id="textPanel" class="panel hidden">
+      <h3><span id="textTitle">Teks baru</span> <button id="textClose">✕</button></h3>
+      <input id="txtIn" type="text" placeholder="Tulis teks…" autocomplete="off" style="width:100%">
+      <div class="btns" id="kusenBtns">
+        <button type="button" data-kusen="P1">P1</button><button type="button" data-kusen="P2">P2</button>
+        <button type="button" data-kusen="P3">P3</button><button type="button" data-kusen="J1">J1</button>
+        <button type="button" data-kusen="J2">J2</button><button type="button" data-kusen="BV1">BV1</button>
+      </div>
+      <label class="f">Tinggi huruf <input id="txtH" type="text" inputmode="decimal" style="width:120px"></label>
+      <label class="f">Sudut (°)
+        <span style="display:flex;gap:6px;align-items:center">
+          <button type="button" data-rot="0">0°</button><button type="button" data-rot="90">90°</button>
+          <input id="txtRot" type="number" step="any" style="width:80px">
+        </span>
+      </label>
+      <div class="btns">
+        <button id="textOk" class="primary">OK</button>
+        <button id="textDel">Hapus teks</button>
+        <button id="textCancel">Batal</button>
+      </div>
+    </div>
+
+    <div id="pickPanel" class="panel hidden">
+      <h3>Pindah ke layer <button id="pickClose">✕</button></h3>
+      <div id="pickList"></div>
+    </div>
+
+    <div id="gridPanel" class="panel hidden">
+      <h3>Grid as struktur <button id="gridClose">✕</button></h3>
+      <label class="f">Jarak as arah X (mm) <input id="gX" type="text" placeholder="6000, 6000, 4500" style="width:190px"></label>
+      <label class="f">Jarak as arah Y (mm) <input id="gY" type="text" placeholder="5000, 5000" style="width:190px"></label>
+      <label class="f">Label as X (vertikal)
+        <select id="gLab"><option value="num">1, 2, 3 … (Y: A, B, C)</option><option value="alpha">A, B, C … (Y: 1, 2, 3)</option></select>
+      </label>
+      <label class="f">Bubble di kedua ujung <input id="gBoth" type="checkbox"></label>
+      <label class="f">Dimensi antar as <input id="gDims" type="checkbox" checked></label>
+      <label class="f">Ganti grid as yang lama <input id="gReplace" type="checkbox" checked></label>
+      <div class="btns"><button id="gMake" class="primary">Buat grid</button></div>
+      <label class="f">Ukuran kolom (mm) <input id="gColB" type="text" placeholder="300x300" style="width:120px"></label>
+      <div class="btns"><button id="gCols">Kolom di semua perpotongan as</button></div>
+      <p class="note">Boleh tulis "3x6000" untuk 3 bentang sama. Titik awal grid di (0,0). Garis as masuk layer AS (garis center), bubble ke AS-BUBBLE, dimensi ke DIM.</p>
+    </div>
+
+    <div id="photoPanel" class="panel hidden">
+      <h3>Foto latar <button id="photoClose">✕</button></h3>
+      <div class="btns">
+        <button id="phPick" class="primary">Ambil / pilih foto</button>
+        <input id="photoFile" type="file" accept="image/*" class="hidden">
+      </div>
+      <div class="btns">
+        <button id="phCal">Skala (2 titik)</button>
+        <button id="phMove">Geser foto</button>
+        <button id="phToggle">Sembunyikan</button>
+        <button id="phDel">Hapus foto</button>
+      </div>
+      <label class="f">Transparansi <input id="phOp" type="range" min="0.1" max="1" step="0.05"></label>
+      <p class="note">Skala: ketuk dua titik di foto yang jaraknya Anda tahu, lalu masukkan ukuran sebenarnya. Foto tidak ikut ke DXF.</p>
+    </div>
+
+    <div id="exportPanel" class="panel hidden">
+      <h3>Ekspor <button id="exportClose">✕</button></h3>
+      <div class="btns" style="flex-direction:column;align-items:stretch">
+        <button id="exDxf" class="primary">DXF untuk AutoCAD</button>
+        <button id="exArs">Untuk /arsdxf (ruang, kusen, as)</button>
+        <button id="exStr">Untuk /strdxf (as, kolom)</button>
+      </div>
+      <p class="note">
+        <b>/arsdxf</b>: berisi ruang (gambar dengan alat Ruang), nama ruang, kode kusen (teks P1, J1… dekat dinding) dan garis as.
+        Dibaca <code>sketsa_dxf.py</code> skill arsdxf.<br>
+        <b>/strdxf</b>: berisi garis as + label + kolom. Isi ke INPUT_STR.xlsx dengan <code>tools/sketsa_ke_str.py</code>.
+      </p>
+    </div>
+
+    <div id="setPanel" class="panel hidden">
+      <h3>Pengaturan <button id="setClose">✕</button></h3>
+      <label class="f">Ukuran 1 kotak grid (mm) <input id="gridIn" type="number" min="1" step="1"></label>
+      <label class="f">Satuan tampilan
+        <select id="unitIn"><option value="m">meter (m)</option><option value="mm">milimeter (mm)</option></select>
+      </label>
+      <label class="f">Satuan angka dimensi
+        <select id="dimUnitIn"><option value="mm">mm (4500)</option><option value="m">m (4.50)</option></select>
+      </label>
+      <label class="f">Tinggi teks dimensi baru (mm) <input id="dimHIn" type="number" min="1" step="any"></label>
+      <div class="btns">
+        <button id="newBtn">Gambar baru</button>
+      </div>
+      <p class="note">
+        Pena = menggambar. Jari: 2 jari geser/zoom, ketuk 2 jari = undo, ketuk 3 jari = redo.
+        Tahan tombol samping S Pen = penghapus. Gambar tersimpan otomatis di tablet ini. DXF memakai satuan mm.
+      </p>
+    </div>
+  </div>
+
+  <div id="status">
+    <span id="hint"></span>
+    <span id="live"></span>
+    <span id="coord"></span>
+  </div>
+</div>
+<script src="js/geom.js"></script>
+<script src="js/dxf.js"></script>
+<script src="js/edit.js"></script>
+<script src="js/gridas.js"></script>
+<script src="js/arch.js"></script>
+<script src="js/app.js"></script>
+<script>
+// PWA: pasang service worker hanya di https:// (GitHub Pages). Di localhost/IP lokal tidak, supaya hasil edit langsung terlihat.
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  let told = false;
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data && e.data.type === 'update' && !told) {
+      told = true;
+      const t = document.getElementById('toast');
+      t.textContent = 'Versi baru sudah diunduh — tutup & buka lagi aplikasinya';
+      t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 5000);
+    }
+  });
+}
+</script>
+</body>
+</html>
