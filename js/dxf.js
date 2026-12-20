@@ -66,82 +66,113 @@
     g(0, 'ENDSEC');
 
     g(0, 'SECTION'); g(2, 'ENTITIES');
-    const line = (ln, a, b) => {
-      g(0, 'LINE'); g(8, ln);
-      g(10, num(a.x)); g(20, num(a.y)); g(30, 0);
-      g(11, num(b.x)); g(21, num(b.y)); g(31, 0);
+    // ---- bidang kerja: lantai (Z = elevasi) atau tampak (3D / OCS) ----
+    const S = root.Space;
+    const planes = doc.planes || [];
+    const lowZ = planes.filter((p) => p.kind === 'level').reduce((m, p) => Math.min(m, p.z), Infinity);
+    const ctxOf = (e) => {
+      const pl = planes.find((p) => p.id === e.wp);
+      if (pl && pl.kind === 'elev' && S) {
+        const B = S.basis(pl), O = S.ocs(B.n);
+        return { elev: true, pl, B, O, th0: Math.atan2(S.dot(B.u, O.ay), S.dot(B.u, O.ax)) * 180 / Math.PI };
+      }
+      return { elev: false, z: pl && pl.kind === 'level' ? pl.z : (isFinite(lowZ) ? lowZ : 0) };
     };
-    const poly = (ln, pts, closed) => {
-      g(0, 'POLYLINE'); g(8, ln); g(66, 1); g(10, 0); g(20, 0); g(30, 0); g(70, closed ? 1 : 0);
-      for (const p of pts) { g(0, 'VERTEX'); g(8, ln); g(10, num(p.x)); g(20, num(p.y)); g(30, 0); }
+    const W = (c, p) => S.toWorld(c.pl, p);
+    const ocsPt = (c, p) => { const w = W(c, p); return { x: S.dot(w, c.O.ax), y: S.dot(w, c.O.ay), z: S.dot(w, c.O.az) }; };
+    const ext = (c) => { if (c.elev) { g(210, num(c.B.n.x)); g(220, num(c.B.n.y)); g(230, num(c.B.n.z)); } };
+    const th = (v) => { if (v > 0) g(39, num(v)); };
+
+    const line = (ln, a, b, c, thick) => {
+      g(0, 'LINE'); g(8, ln); th(thick);
+      if (c.elev) {
+        const A = W(c, a), B2 = W(c, b);
+        g(10, num(A.x)); g(20, num(A.y)); g(30, num(A.z)); g(11, num(B2.x)); g(21, num(B2.y)); g(31, num(B2.z));
+      } else {
+        g(10, num(a.x)); g(20, num(a.y)); g(30, num(c.z)); g(11, num(b.x)); g(21, num(b.y)); g(31, num(c.z));
+      }
+    };
+    const poly = (ln, pts, closed, c, thick) => {
+      g(0, 'POLYLINE'); g(8, ln); g(66, 1); th(thick);
+      if (c.elev) {
+        g(10, 0); g(20, 0); g(30, 0); g(70, (closed ? 1 : 0) | 8);
+        for (const p of pts) { const w = W(c, p); g(0, 'VERTEX'); g(8, ln); g(10, num(w.x)); g(20, num(w.y)); g(30, num(w.z)); g(70, 32); }
+      } else {
+        g(10, 0); g(20, 0); g(30, num(c.z)); g(70, closed ? 1 : 0);
+        for (const p of pts) { g(0, 'VERTEX'); g(8, ln); g(10, num(p.x)); g(20, num(p.y)); g(30, num(c.z)); }
+      }
       g(0, 'SEQEND'); g(8, ln);
     };
-    const text = (ln, p, h, str, rot, mc) => {
-      g(0, 'TEXT'); g(8, ln); g(10, num(p.x)); g(20, num(p.y)); g(30, 0);
-      g(40, num(h)); g(1, escapeText(str)); g(50, num(rot || 0)); g(7, 'STANDARD');
-      if (mc) { g(72, 1); g(11, num(p.x)); g(21, num(p.y)); g(31, 0); g(73, 2); }
+    // titik datar (lingkaran/busur/teks): lantai → (x,y,z); tampak → koordinat OCS
+    const flat = (c, p, cx, cy, cz) => {
+      const q = c.elev ? ocsPt(c, p) : { x: p.x, y: p.y, z: c.z };
+      g(cx, num(q.x)); g(cy, num(q.y)); g(cz, num(q.z));
     };
-    // muka dinding dihitung bersama agar pertemuan T rapi
-    const walls = doc.ents.filter((e) => e.type === 'wall');
+    const ang = (c, a) => c.elev ? a + c.th0 : a;
+    const text = (ln, p, h, str, rot, mc, c) => {
+      g(0, 'TEXT'); g(8, ln); flat(c, p, 10, 20, 30);
+      g(40, num(h)); g(1, escapeText(str)); g(50, num(ang(c, rot || 0))); g(7, 'STANDARD');
+      if (mc) { g(72, 1); flat(c, p, 11, 21, 31); g(73, 2); }
+      ext(c);
+    };
+    const dimText = (ln, t, c) => {
+      g(0, 'TEXT'); g(8, ln); flat(c, t.p, 10, 20, 30);
+      g(40, num(t.h)); g(1, escapeText(t.value)); g(50, num(ang(c, t.rot))); g(7, 'STANDARD');
+      g(72, 1); flat(c, t.p, 11, 21, 31);
+      ext(c);
+    };
+    const height = (e) => (S && planes.length ? S.height(doc, e) : 0);
+
+    // muka dinding dihitung per lantai agar pertemuan T rapi; thickness = tinggi dinding
+    const walls = doc.ents.filter((e) => e.type === 'wall' && !ctxOf(e).elev);
     if (walls.length && root.Arch) {
-      const lay = new Map(walls.map((w) => [w.id, layerName(w.layer)]));
-      for (const f of root.Arch.wallFaces(walls)) line(lay.get(f.wallId) || '0', f.a, f.b);
+      const groups = new Map();
+      for (const w of walls) { const k = w.wp || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(w); }
+      for (const ws of groups.values()) {
+        const byId = new Map(ws.map((w) => [w.id, w]));
+        for (const f of root.Arch.wallFaces(ws)) {
+          const w = byId.get(f.wallId);
+          line(layerName(w ? w.layer : '0'), f.a, f.b, ctxOf(w || ws[0]), w ? height(w) : 0);
+        }
+      }
     }
     for (const e of doc.ents) {
       const ln = layerName(e.layer);
+      const c = ctxOf(e);
       switch (e.type) {
         case 'col': {
-          const c = root.Geom.colCorners(e);
-          poly(ln, c, true);
-          g(0, 'SOLID'); g(8, ln);
-          [[10, 20, c[0]], [11, 21, c[1]], [12, 22, c[3]], [13, 23, c[2]]].forEach(([cx, cy, p]) => { g(cx, num(p.x)); g(cy, num(p.y)); });
-          g(30, 0); g(31, 0); g(32, 0); g(33, 0);
+          if (c.elev) break;
+          const k = root.Geom.colCorners(e), hz = height(e);
+          poly(ln, k, true, c, hz);
+          g(0, 'SOLID'); g(8, ln); th(hz);
+          [[10, 20, 30, k[0]], [11, 21, 31, k[1]], [12, 22, 32, k[3]], [13, 23, 33, k[2]]].forEach(([cx, cy, cz, p]) => { g(cx, num(p.x)); g(cy, num(p.y)); g(cz, num(c.z)); });
           break;
         }
         case 'room': {
-          poly(ln, e.pts, true);
+          poly(ln, e.pts, true, c);
           const h = e.h || 250;
-          text(ln, e.lp, h, e.name, 0, true);
-          text(ln, { x: e.lp.x, y: e.lp.y - 1.6 * h }, h * 0.7, roomAreaText(e), 0, true);
+          text(ln, e.lp, h, e.name, 0, true, c);
+          text(ln, { x: e.lp.x, y: e.lp.y - 1.6 * h }, h * 0.7, roomAreaText(e), 0, true, c);
           break;
         }
-        case 'line':
-          g(0, 'LINE'); g(8, ln);
-          g(10, num(e.a.x)); g(20, num(e.a.y)); g(30, 0);
-          g(11, num(e.b.x)); g(21, num(e.b.y)); g(31, 0);
-          break;
-        case 'pline':
-          g(0, 'POLYLINE'); g(8, ln); g(66, 1); g(10, 0); g(20, 0); g(30, 0); g(70, e.closed ? 1 : 0);
-          for (const p of e.pts) { g(0, 'VERTEX'); g(8, ln); g(10, num(p.x)); g(20, num(p.y)); g(30, 0); }
-          g(0, 'SEQEND'); g(8, ln);
-          break;
+        case 'line': line(ln, e.a, e.b, c); break;
+        case 'pline': poly(ln, e.pts, e.closed, c); break;
         case 'circle':
-          g(0, 'CIRCLE'); g(8, ln); g(10, num(e.c.x)); g(20, num(e.c.y)); g(30, 0); g(40, num(e.r));
+          g(0, 'CIRCLE'); g(8, ln); flat(c, e.c, 10, 20, 30); g(40, num(e.r)); ext(c);
           break;
         case 'arc':
-          g(0, 'ARC'); g(8, ln); g(10, num(e.c.x)); g(20, num(e.c.y)); g(30, 0); g(40, num(e.r));
-          g(50, num(e.a0)); g(51, num(e.a1));
+          g(0, 'ARC'); g(8, ln); flat(c, e.c, 10, 20, 30); g(40, num(e.r));
+          g(50, num(ang(c, e.a0))); g(51, num(ang(c, e.a1))); ext(c);
           break;
         case 'text':
           if (!String(e.text).trim()) break;
-          g(0, 'TEXT'); g(8, ln); g(10, num(e.p.x)); g(20, num(e.p.y)); g(30, 0);
-          g(40, num(e.h)); g(1, escapeText(e.text)); g(50, num(e.rot || 0)); g(7, 'STANDARD');
-          if (e.align === 'mc') { g(72, 1); g(11, num(e.p.x)); g(21, num(e.p.y)); g(31, 0); g(73, 2); }
+          text(ln, e.p, e.h, e.text, e.rot, e.align === 'mc', c);
           break;
         case 'dim': {
           // di-explode: garis + teks rata tengah (R12 tidak menyimpan DIMENSION dengan andal tanpa blok)
           const parts = root.Geom.dimParts(e, doc.dimUnits || 'mm');
-          for (const [a, b] of parts.lines) {
-            g(0, 'LINE'); g(8, ln);
-            g(10, num(a.x)); g(20, num(a.y)); g(30, 0);
-            g(11, num(b.x)); g(21, num(b.y)); g(31, 0);
-          }
-          if (parts.text) {
-            const t = parts.text;
-            g(0, 'TEXT'); g(8, ln); g(10, num(t.p.x)); g(20, num(t.p.y)); g(30, 0);
-            g(40, num(t.h)); g(1, escapeText(t.value)); g(50, num(t.rot)); g(7, 'STANDARD');
-            g(72, 1); g(11, num(t.p.x)); g(21, num(t.p.y)); g(31, 0);
-          }
+          for (const [a, b] of parts.lines) line(ln, a, b, c);
+          if (parts.text) dimText(ln, parts.text, c);
           break;
         }
       }
@@ -159,7 +190,12 @@
   const isAxisLine = (e) => e.type === 'line' && (e.gen === 'gridas' || /(^|[^A-Z])(AS|GRID)([^A-Z]|$)/.test(layerName(e.layer)) && !/BUBBLE/.test(layerName(e.layer)));
 
   // DXF R2000 minimal (LWPOLYLINE) untuk sketsa_dxf.py /arsdxf: ruang, nama ruang, kode kusen, garis as
-  function writeArs(doc) {
+  // wp: id lantai yang diekspor (default: bidang aktif bila lantai, else lantai terendah). Garis as selalu ikut.
+  function writeArs(doc, wp) {
+    const planes = doc.planes || [];
+    const lvls = planes.filter((p) => p.kind === 'level').sort((a, b) => a.z - b.z);
+    const target = wp || (planes.some((p) => p.id === doc.wp && p.kind === 'level') ? doc.wp : (lvls[0] && lvls[0].id));
+    const onLevel = (e) => !planes.length || !e.wp || e.wp === target;
     const L = [];
     const g = (c, v) => { L.push(String(c), String(v)); };
     g(0, 'SECTION'); g(2, 'HEADER'); g(9, '$ACADVER'); g(1, 'AC1015'); g(9, '$INSUNITS'); g(70, 4); g(0, 'ENDSEC');
@@ -170,12 +206,12 @@
     };
     let rooms = 0, kusen = 0, axes = 0;
     for (const e of doc.ents) {
-      if (e.type === 'room') {
+      if (e.type === 'room' && onLevel(e)) {
         g(0, 'LWPOLYLINE'); g(100, 'AcDbEntity'); g(8, 'A-RUANG'); g(100, 'AcDbPolyline'); g(90, e.pts.length); g(70, 1);
         for (const p of e.pts) { g(10, num(p.x)); g(20, num(p.y)); }
         text('A-RUANG-NAMA', root.Arch.labelPoint(e.pts), e.h || 250, String(e.name || '').toUpperCase());
         rooms++;
-      } else if (e.type === 'text' && KUSEN_RE.test(String(e.text).trim().toUpperCase())) {
+      } else if (e.type === 'text' && onLevel(e) && KUSEN_RE.test(String(e.text).trim().toUpperCase())) {
         text('A-KUSEN', e.p, e.h, String(e.text).trim().toUpperCase()); kusen++;
       } else if (isAxisLine(e)) {
         g(0, 'LINE'); g(100, 'AcDbEntity'); g(8, 'AS'); g(100, 'AcDbLine');
@@ -189,15 +225,23 @@
   // DXF R12 untuk tools/sketsa_ke_str.py (/strdxf): garis as (layer AS), label bubble, kolom (layer KOLOM)
   function writeStr(doc) {
     const ents = [];
-    let cols = 0, axes = 0;
+    const planes = doc.planes || [];
+    const lvls = planes.filter((p) => p.kind === 'level').sort((a, b) => a.z - b.z);
+    const isLv = (e) => !e.wp || e.wp === '*' || lvls.some((l) => l.id === e.wp);
+    let cols = 0, axes = 0, id = -1;
     for (const e of doc.ents) {
+      if (!isLv(e)) continue;
       if (e.type === 'col') { ents.push(Object.assign({}, e, { layer: 'KOLOM' })); cols++; }
       else if (isAxisLine(e)) { ents.push(Object.assign({}, e, { layer: 'AS' })); axes++; }
       else if (e.gen === 'gridas' && (e.type === 'text' || e.type === 'circle')) ents.push(Object.assign({}, e, { layer: 'AS-BUBBLE' }));
     }
+    // daftar lantai: TEXT "KODE=elevasi_mm" di layer LANTAI (dibaca tools/sketsa_ke_str.py)
+    const base = lvls[0];
+    lvls.forEach((l, i) => ents.push({ id: id--, type: 'text', layer: 'LANTAI', wp: base.id, p: { x: 0, y: -2000 - i * 600 },
+                                       text: `${layerName(l.name)}=${num(l.z)}`, h: 300, rot: 0 }));
     const layers = [{ name: 'AS', color: 1, visible: true, ltype: 'CENTER' }, { name: 'AS-BUBBLE', color: 7, visible: true },
-                    { name: 'KOLOM', color: 4, visible: true }];
-    return { text: write({ layers, ents, dimUnits: doc.dimUnits }), cols, axes };
+                    { name: 'KOLOM', color: 4, visible: true }, { name: 'LANTAI', color: 8, visible: true }];
+    return { text: write({ layers, ents, planes, dimUnits: doc.dimUnits }), cols, axes, levels: lvls.length };
   }
 
   root.DXF = { write, writeArs, writeStr, layerName, escapeText, LTYPES, KUSEN_RE };

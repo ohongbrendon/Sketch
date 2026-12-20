@@ -5,6 +5,9 @@
 <pre id="dxf"></pre>
 <pre id="ars"></pre>
 <pre id="str"></pre>
+<pre id="dxf3d"></pre>
+<pre id="str3d"></pre>
+<pre id="ars3d"></pre>
 <script src="../js/geom.js"></script>
 <script src="../js/dxf.js"></script>
 <script src="../js/edit.js"></script>
@@ -406,6 +409,37 @@ test('DXF.writeStr', () => {
 document.getElementById('ars').textContent = JSON.stringify(DXF.writeArs(sampleDoc).text);
 document.getElementById('str').textContent = JSON.stringify(DXF.writeStr(sampleDoc).text);
 document.getElementById('dxf').textContent = (() => { try { return JSON.stringify(DXF.write(sampleDoc)); } catch (e) { return ''; } })();
+
+// ---- DXF 3D ----
+const doc3d = {
+  layers: [{ name:'0', color:7, visible:true }, { name:'AS', color:1, visible:true, ltype:'CENTER' }],
+  cur:'0', gridMm:1000, dimUnits:'mm', wp:'L0',
+  planes: [{ id:'L0', kind:'level', name:'BASE', z:0 }, { id:'L1', kind:'level', name:'LT1', z:4000 },
+           { id:'E1', kind:'elev', name:'Tampak 1', a:P(0,0), b:P(0,5000) }],
+  ents: [
+    { id:1, layer:'0', type:'line', a:P(0,0), b:P(1000,0), wp:'L1' },
+    { id:2, layer:'DINDING', type:'wall', pts:[P(0,0), P(5000,0)], closed:false, t:150, wp:'L0' },
+    { id:3, layer:'KOLOM', type:'col', c:P(0,0), bx:300, by:300, rot:0, wp:'L0' },
+    { id:4, layer:'KOLOM', type:'col', c:P(0,0), bx:300, by:300, rot:0, wp:'L1' },
+    { id:5, layer:'0', type:'circle', c:P(2000,3000), r:500, wp:'E1' },
+    { id:6, layer:'BALOK', type:'line', a:P(0,4000), b:P(5000,4000), wp:'E1' },
+    { id:7, layer:'0', type:'text', p:P(1000,4200), text:'B1', h:200, rot:0, wp:'E1' },
+    { id:8, layer:'0', type:'arc', c:P(0,0), r:1000, a0:0, a1:90, wp:'E1' },
+    { id:9, layer:'0', type:'pline', pts:[P(0,0), P(1000,1000), P(2000,0)], closed:false, wp:'E1' },
+    { id:10, layer:'AS', type:'line', a:P(-1000,0), b:P(6000,0), gen:'gridas', wp:'*' },
+    { id:11, layer:'RUANG', type:'room', pts:[P(0,0), P(5000,0), P(5000,4000), P(0,4000)], name:'R1', lp:P(2500,2000), h:250, wp:'L1' },
+    { id:12, layer:'RUANG', type:'room', pts:[P(0,0), P(5000,0), P(5000,4000), P(0,4000)], name:'R0', lp:P(2500,2000), h:250, wp:'L0' },
+  ],
+};
+test('DXF 3D: write, writeStr, writeArs per lantai', () => {
+  const s = DXF.write(doc3d); ok(s.includes('\r\n39\r\n'), 'thickness');
+  const r = DXF.writeStr(doc3d); ok(r.cols === 2 && r.levels === 2, JSON.stringify([r.cols, r.levels]));
+  const a0 = DXF.writeArs(doc3d, 'L0'), a1 = DXF.writeArs(doc3d, 'L1');
+  ok(a0.rooms === 1 && a1.rooms === 1 && a0.text.includes('R0') && !a0.text.includes('R1'), 'ARS per lantai');
+  ok(DXF.writeArs(doc3d).text.includes('R0'), 'default = lantai aktif (L0)');
+});
+document.getElementById('dxf3d').textContent = (() => { try { return JSON.stringify(DXF.write(doc3d)); } catch (e) { return ''; } })();
+document.getElementById('str3d').textContent = (() => { try { return JSON.stringify(DXF.writeStr(doc3d).text); } catch (e) { return ''; } })();
 
 const failed = results.filter(r => r.startsWith('FAIL')).length;
 results.push(failed ? `FAIL ${failed}/${results.length}` : `PASS ${results.length}/${results.length}`);

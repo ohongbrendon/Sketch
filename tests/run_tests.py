@@ -89,8 +89,84 @@ def main() -> int:
         print("ezdxf FAIL:", e)
         ok = False
 
+    try:
+        ok = check_3d(pre(dom, "dxf3d"), pre(dom, "str3d")) and ok
+    except Exception as e:  # noqa: BLE001
+        print("3D FAIL:", repr(e))
+        ok = False
+
     print("ALL OK" if ok else "FAILED")
     return 0 if ok else 1
+
+
+def _read(raw):
+    import ezdxf
+    with tempfile.TemporaryDirectory() as td:
+        path = pathlib.Path(td) / "x.dxf"
+        path.write_bytes(json.loads(raw).encode("utf-8"))
+        return ezdxf.readfile(str(path))
+
+
+def check_3d(raw3d, rawstr) -> bool:
+    """DXF 3D: Z lantai, thickness dinding/kolom, objek tampak via OCS, daftar lantai di STR."""
+    from ezdxf.math import Vec3
+    import math
+    fails = []
+
+    def chk(cond, what):
+        if not cond:
+            fails.append(what)
+
+    def close(a, b, e=1e-3):
+        return (Vec3(a) - Vec3(b)).magnitude < e
+
+    doc = _read(raw3d)
+    msp = doc.modelspace()
+    lines = msp.query("LINE")
+    l1 = [l for l in lines if l.dxf.layer == "0"]
+    chk(l1 and close(l1[0].dxf.start, (0, 0, 4000)) and close(l1[0].dxf.end, (1000, 0, 4000)), "garis LT1 di z=4000")
+    walls = [l for l in lines if l.dxf.layer == "DINDING"]
+    chk(walls and all(abs(l.dxf.thickness - 4000) < 1e-6 and abs(l.dxf.start.z) < 1e-9 for l in walls),
+        "muka dinding BASE thickness 4000")
+    cols = sorted([p for p in msp.query("POLYLINE") if p.dxf.layer == "KOLOM"], key=lambda p: p.dxf.elevation.z)
+    chk(len(cols) == 2 and abs(cols[0].dxf.elevation.z) < 1e-9 and abs(cols[1].dxf.elevation.z - 4000) < 1e-9,
+        "elevasi kolom 0 & 4000")
+    chk(len(cols) == 2 and abs(cols[0].dxf.thickness - 4000) < 1e-9 and abs(cols[1].dxf.thickness - 3500) < 1e-9,
+        "thickness kolom 4000 & 3500")
+    sol = msp.query("SOLID")
+    chk(len(sol) == 2 and sorted(round(s.dxf.thickness) for s in sol) == [3500, 4000], "SOLID kolom thickness")
+    beam = [l for l in lines if l.dxf.layer == "BALOK"]
+    chk(beam and close(beam[0].dxf.start, (0, 0, 4000)) and close(beam[0].dxf.end, (0, 5000, 4000)), "garis tampak 3D")
+    c = msp.query("CIRCLE")[0]
+    chk(close(c.dxf.extrusion, (1, 0, 0)), "extrusion lingkaran tampak")
+    chk(close(c.ocs().to_wcs(c.dxf.center), (0, 2000, 3000)), "pusat lingkaran tampak WCS")
+    a = msp.query("ARC")[0]
+    o = a.ocs()
+
+    def arc_pt(ang):
+        r = math.radians(ang)
+        cc = a.dxf.center
+        return o.to_wcs(Vec3(cc.x + a.dxf.radius * math.cos(r), cc.y + a.dxf.radius * math.sin(r), cc.z))
+    chk(close(arc_pt(a.dxf.start_angle), (0, 1000, 0)) and close(arc_pt(a.dxf.end_angle), (0, 0, 1000)), "busur tampak")
+    t = [t for t in msp.query("TEXT") if t.dxf.text == "B1"][0]
+    to = t.ocs()
+    chk(close(to.to_wcs(t.dxf.insert), (0, 1000, 4200)), "teks tampak posisi")
+    r = math.radians(t.dxf.rotation)
+    chk(close(to.to_wcs(Vec3(math.cos(r), math.sin(r), 0)), (0, 1, 0)), "teks tampak arah")
+    pl3 = [p for p in msp.query("POLYLINE") if p.is_3d_polyline]
+    chk(len(pl3) == 1 and close(list(pl3[0].points())[1], (0, 1000, 1000)), "polyline 3D tampak")
+    asl = [l for l in lines if l.dxf.layer == "AS"]
+    chk(asl and abs(asl[0].dxf.start.z) < 1e-9, "garis as di BASE")
+    chk(len(doc.audit().errors) == 0, "audit 3D")
+
+    st = _read(rawstr)
+    sm = st.modelspace()
+    lv = sorted(t.dxf.text for t in sm.query("TEXT") if t.dxf.layer == "LANTAI")
+    chk(lv == ["BASE=0", "LT1=4000"], "STR daftar lantai " + str(lv))
+    scol = [p for p in sm.query("POLYLINE") if p.dxf.layer == "KOLOM"]
+    chk(sorted((round(p.dxf.elevation.z), round(p.dxf.thickness)) for p in scol) == [(0, 4000), (4000, 3500)], "STR kolom z/tinggi")
+    print("3D:", "OK" if not fails else "FAIL " + "; ".join(fails))
+    return not fails
 
 
 if __name__ == "__main__":
