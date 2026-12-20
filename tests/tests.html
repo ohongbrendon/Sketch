@@ -10,6 +10,7 @@
 <script src="../js/edit.js"></script>
 <script src="../js/gridas.js"></script>
 <script src="../js/arch.js"></script>
+<script src="../js/space.js"></script>
 <script>
 const results = [];
 function test(name, fn) {
@@ -287,6 +288,82 @@ test('col hit & snap', () => {
   const c = { id:9, type:'col', layer:'0', c:P(0,0), bx:300, by:300, rot:0 };
   ok(Geom.hitTest(P(100,100), c, 1)); ok(!Geom.hitTest(P(300,0), c, 1));
   const s = Geom.findSnap(P(149,151), [c], 10, null); ok(s && s.kind === 'end', JSON.stringify(s));
+});
+
+// ---- Space (lantai / tampak) ----
+const near3 = (p, x, y, z, e = 1e-6) => Math.abs(p.x - x) < e && Math.abs(p.y - y) < e && Math.abs(p.z - z) < e;
+const twoLevels = () => Space.migrate({
+  layers: [{ name:'0', color:7, visible:true }], cur:'0', gridMm:1000, dimUnits:'mm',
+  planes: [{ id:'L0', kind:'level', name:'BASE', z:0 }, { id:'L1', kind:'level', name:'LT1', z:4000 }], wp:'L0',
+  ents: [
+    { id:1, layer:'0', type:'wall', pts:[P(0,0), P(5000,0)], closed:false, t:150, wp:'L0' },
+    { id:2, layer:'0', type:'wall', pts:[P(0,0), P(5000,0)], closed:false, t:150, wp:'L1' },
+    { id:3, layer:'0', type:'col', c:P(0,0), bx:300, by:300, rot:0, wp:'L0', hgt:2000 },
+  ] });
+test('Space.migrate doc lama', () => {
+  const d = Space.migrate({ layers:[], ents:[{ id:1, type:'line', a:P(0,0), b:P(1,0) }, { id:2, type:'line', a:P(0,0), b:P(0,1), gen:'gridas' }] });
+  ok(d.planes.length === 1 && d.planes[0].name === 'BASE' && d.planes[0].z === 0 && d.planes[0].kind === 'level');
+  ok(d.wp === d.planes[0].id);
+  ok(d.ents[0].wp === d.planes[0].id && d.ents[1].wp === '*', JSON.stringify(d.ents));
+  const again = Space.migrate(d); ok(again.planes.length === 1, 'idempoten');
+});
+test('Space.toWorld level & tampak', () => {
+  ok(near3(Space.toWorld({ kind:'level', z:4000 }, P(10, 20)), 10, 20, 4000));
+  const el = { kind:'elev', a:P(1000,0), b:P(1000,5000) };
+  ok(near3(Space.toWorld(el, P(2000, 300)), 1000, 2000, 300), JSON.stringify(Space.toWorld(el, P(2000, 300))));
+  const diag = { kind:'elev', a:P(0,0), b:P(3000,4000) };
+  ok(near3(Space.toWorld(diag, P(5000, 100)), 3000, 4000, 100));
+  const B = Space.basis(diag);
+  ok(near3(B.u, 0.6, 0.8, 0) && near3(B.v, 0, 0, 1) && near3(B.n, 0.8, -0.6, 0), JSON.stringify(B));
+});
+test('Space.toLocal kebalikan toWorld (tampak)', () => {
+  const el = { kind:'elev', a:P(0,0), b:P(3000,4000) };
+  const q = Space.toLocal(el, Space.toWorld(el, P(1234, 567)));
+  eq(q.x, 1234); eq(q.y, 567);
+});
+test('Space.levels & height', () => {
+  const d = twoLevels();
+  ok(Space.levels(d).map((l) => l.name).join() === 'BASE,LT1');
+  eq(Space.height(d, d.ents[0]), 4000);
+  eq(Space.height(d, d.ents[1]), 3500);
+  eq(Space.height(d, d.ents[2]), 2000);
+  d.planes[1].z = 4500;
+  eq(Space.height(d, d.ents[0]), 4500);
+  eq(Space.baseZ(d, d.ents[1]), 4500);
+});
+test('Space.ocs arbitrary axis', () => {
+  for (const n of [{ x:0, y:-1, z:0 }, { x:0.8, y:-0.6, z:0 }, { x:0, y:0, z:1 }]) {
+    const o = Space.ocs(n);
+    const dot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+    eq(dot(o.ax, o.ay), 0); eq(dot(o.ax, o.az), 0); eq(dot(o.ax, o.ax), 1); eq(dot(o.ay, o.ay), 1);
+    ok(near3(o.az, n.x, n.y, n.z));
+  }
+  const o = Space.ocs({ x:0, y:0, z:1 }); ok(near3(o.ax, 1, 0, 0), 'WCS untuk n=Z');
+  const w = { x:100, y:200, z:300 }, n = { x:0.8, y:-0.6, z:0 }, q = Space.toOcs(n, w), O = Space.ocs(n);
+  const back = { x: O.ax.x * q.x + O.ay.x * q.y + O.az.x * q.z, y: O.ax.y * q.x + O.ay.y * q.y + O.az.y * q.z, z: O.ax.z * q.x + O.ay.z * q.y + O.az.z * q.z };
+  ok(near3(back, 100, 200, 300), JSON.stringify(back));
+});
+test('Space.elevRefs', () => {
+  const d = twoLevels();
+  d.ents.push({ id:20, layer:'AS', type:'line', a:P(0,-1000), b:P(0,6000), gen:'gridas', wp:'*' },
+              { id:21, layer:'AS', type:'line', a:P(3000,-1000), b:P(3000,6000), gen:'gridas', wp:'*' },
+              { id:22, layer:'AS', type:'line', a:P(6000,-1000), b:P(6000,6000), gen:'gridas', wp:'*' },
+              { id:23, layer:'AS', type:'line', a:P(-1000,5000), b:P(7000,5000), gen:'gridas', wp:'*' });
+  const el = { id:'E1', kind:'elev', name:'Tampak A', a:P(-1000,0), b:P(7000,0) };
+  const refs = Space.elevRefs(d, el);
+  const lv = refs.filter((r) => r.ref === 'level'), ax = refs.filter((r) => r.ref === 'axis');
+  ok(lv.length === 2 && ax.length === 3, JSON.stringify(refs.map((r) => r.ref)));
+  ok(ax.some((r) => Math.abs(r.a.x - 4000) < 1e-6 && Math.abs(r.a.x - r.b.x) < 1e-9), 'as x=3000 → s=4000 vertikal');
+  ok(lv.some((r) => Math.abs(r.a.y - 4000) < 1e-6 && r.label === 'LT1'), 'garis level LT1');
+});
+test('Space.elevGhosts', () => {
+  const d = twoLevels();
+  const el = { id:'E1', kind:'elev', a:P(-1000,0), b:P(7000,0) };
+  const g = Space.elevGhosts(d, el);
+  // dinding BASE & LT1 di garis y=0, kolom di (0,0)
+  ok(g.length === 3, JSON.stringify(g));
+  const col = g.find((r) => r.src === 3);
+  ok(col && Math.abs(col.pts[0].x - 850) < 1e-6 && Math.abs(col.pts[2].y - 2000) < 1e-6, JSON.stringify(col));
 });
 
 // ---- DXF ----
