@@ -70,6 +70,7 @@ Catatan:
 | Tampak (UCS) | alat **Tampak** → di denah, ketuk garis as / garis / dinding → bidang gambar berputar jadi tampak vertikal di garis itu (kiri→kanan = arah +X / +Y). Garis level tiap lantai, garis as yang memotong, serta kolom & dinding di garis itu tampil samar & bisa di-snap. Ketik koordinat seperti biasa: `x,y` = (jarak sepanjang garis, Z). Kembali ke denah lewat daftar bidang |
 | 3D | tombol **3D** → putar dengan pena / 1 jari, geser & zoom 2 jari; tombol Atas / Depan / Samping / Iso; *Kembali 2D* |
 | Ekspor | tombol **DXF** → pilih: *DXF untuk AutoCAD* (semua objek), *Untuk /arsdxf* (`…_ARS.dxf`), *Untuk /strdxf* (`…_STR.dxf`) |
+| Buka | tombol **Buka** → pilih file `.dxf` / `.dwg` → *Ganti gambar sekarang* atau *Sisipkan ke lantai aktif* (bisa di-Undo). DXF dari aplikasi ini dibuka **lengkap** (lantai, dinding, ruang, kolom, tampak). DXF/DWG lain: garis, polyline, lingkaran, busur, teks, blok (di-explode), dimensi, dengan layer & warnanya; satuan dibaca dari file (bisa diganti di panel). Simpan tetap DXF |
 
 Toggle: **Snap** (ujung/tengah/pusat/perpotongan ✕), **Ortho** (0/90°), **15°** (sudut kelipatan 15°), **Grid** (pembulatan titik & panjang mengikuti zoom; lihat "step" di status bar).
 Pengaturan ⚙: ukuran 1 kotak grid (mm), satuan tampilan m/mm, satuan angka dimensi (mm/m), tinggi teks dimensi, gambar baru.
@@ -77,6 +78,8 @@ Pengaturan ⚙: ukuran 1 kotak grid (mm), satuan tampilan m/mm, satuan angka dim
 DXF: format R12 (AC1009), entitas LINE, POLYLINE, CIRCLE, ARC, TEXT (style STANDARD, termasuk rata tengah), jenis garis CONTINUOUS/CENTER/DASHED per layer. Dimensi diekspor sebagai LINE + TEXT (exploded, tidak asosiatif), layer ikut dengan warnanya. Huruf non-ASCII (², °, ×) ditulis sebagai kode \U+XXXX yang dibaca AutoCAD.
 
 DXF 3D: objek denah berada di Z = elevasi lantainya; dinding (garis muka) & kolom diberi *thickness* setinggi elemen, jadi di AutoCAD dari atas tampak sama seperti denah dan di 3D (VIEW → SW Isometric, VISUALSTYLES) tampak berdiri. Objek di bidang tampak ditulis 3D (garis/polyline 3D, lingkaran/busur/teks dengan OCS).
+Buka lagi: DXF dari tombol *DXF untuk AutoCAD* menyimpan salinan data sketsa sebagai komentar (`999 SKETSA1 …`) yang diabaikan AutoCAD. Bila file itu sudah disimpan ulang di AutoCAD, komentar hilang → yang terbuka geometrinya saja (garis/teks, tanpa dinding/ruang/lantai).
+DWG: dibaca dengan LibreDWG (WASM, ±8 MB, `lib/libredwg/`, lisensi GPL-3.0) yang diunduh sekali lalu jalan offline. DWG versi baru atau yang rumit (arsir, objek 3D, xref, gambar) kadang tidak terbaca sempurna — bila gagal, simpan sebagai DXF di AutoCAD lalu buka DXF-nya. Gambar sangat besar (puluhan ribu objek) bisa melebihi batas simpan otomatis browser.
 DXF dinding: garis muka kiri-kanan (LINE) per layer dinding. Kolom: POLYLINE tertutup + SOLID (terisi). Ruang: POLYLINE tertutup + TEXT nama + TEXT luas.
 
 ## Ekspor untuk skill
@@ -97,3 +100,4 @@ Sheet LANTAI (kode yang belum ada ditambahkan, elevasi dalam m), GRID (label dar
 ## Tes
 - `python tests/run_tests.py` — tes geometri + validasi DXF dengan ezdxf.
 - `python -m http.server 8765` lalu buka `http://localhost:8765/tests/e2e.html` — simulasi menggambar dengan pena/jari.
+- `http://localhost:8765/tests/dwg.html?f=tests/out/sample.dwg` — uji pembaca DWG (salin sebuah .dwg ke `tests/out/`, tidak ikut git). e2e juga membuka `tests/out/sample.dwg` bila ada.

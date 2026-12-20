@@ -534,6 +534,87 @@ async function run() {
     ok(s2.includes('\r\nTEXT\r\n') && s2.includes('Kantor Utama') && s2.includes('\r\nSOLID\r\n'), 'DXF berisi ruang & kolom');
     document.getElementById('dxf').textContent = JSON.stringify(s2);
 
+    // ===== 49. Buka DXF / DWG =====
+    const until = async (fn, ms, what) => { const t0 = Date.now(); while (!fn()) { if (Date.now() - t0 > ms) throw new Error('timeout ' + what); await new Promise((res) => setTimeout(res, 25)); } };
+    const panelOpen = () => !d.getElementById('openPanel').classList.contains('hidden');
+    let opened = 0;
+    w.__sketch.onOpened = () => { opened++; };
+    const openFile = async (name, data, waitPanel) => {
+      const n0 = opened, dt = new w.DataTransfer();
+      dt.items.add(new w.File([data], name));
+      const inp = d.getElementById('openFile'); inp.files = dt.files; inp.dispatchEvent(new w.Event('change'));
+      await until(() => opened > n0 || (waitPanel && panelOpen()), 60000, 'buka ' + name);
+    };
+    const snap = (x) => JSON.stringify({ ents: x.ents, planes: x.planes, layers: x.layers });
+    const before = JSON.parse(JSON.stringify(doc()));
+    const own = w.DXF.write(doc(), { embed: true });
+    w.confirm = () => true; click('#setBtn'); click('#newBtn');
+    ok(doc().ents.length === 0, 'gambar baru kosong');
+    await openFile('sendiri.dxf', own);
+    ok(!panelOpen(), 'gambar kosong → langsung ganti tanpa tanya');
+    ok(snap(doc()) === snap(before), 'DXF sendiri pulih penuh (lantai, dinding, ruang, tampak)', snap(doc()).slice(0, 200));
+    ok(!doc().bg, 'foto tidak ikut');
+    const nE0 = doc().ents.length, lt1 = doc().planes.find((p) => p.kind === 'level' && p.z > 0);
+    w.__sketch.setPlane(lt1.id);
+    const foreign = ['0','SECTION','2','HEADER','9','$INSUNITS','70','6','0','ENDSEC',
+      '0','SECTION','2','ENTITIES',
+      '0','LINE','8','A-WALL','10','0','20','0','11','3','21','0',
+      '0','CIRCLE','8','A-WALL','10','1','20','1','40','0.5',
+      '0','TEXT','8','TXT','10','0','20','0','40','0.2','1','Halo',
+      '0','ENDSEC','0','EOF'].join('\r\n');
+    await openFile('autocad.dxf', foreign, true);
+    ok(panelOpen(), 'gambar tidak kosong → tanya Ganti/Sisipkan');
+    ok(d.getElementById('openUnit').value === '1000', 'satuan terdeteksi m', d.getElementById('openUnit').value);
+    click('#openInsert');
+    await until(() => opened > 0 && !panelOpen(), 3000, 'sisip');
+    const added = doc().ents.slice(nE0);
+    ok(added.length === 3 && added.every((x) => x.wp === lt1.id), 'disisipkan ke lantai aktif', JSON.stringify(added.map((x) => x.wp)));
+    ok(new Set(doc().ents.map((x) => x.id)).size === doc().ents.length, 'id unik setelah sisip');
+    ok(added[0].b.x === 3000 && doc().layers.some((l) => l.name === 'A-WALL') && doc().layers.some((l) => l.name === 'TXT'), 'satuan m → mm & layer baru', JSON.stringify(added[0]));
+    w.__sketch.undo();
+    ok(doc().ents.length === nE0, 'Undo membatalkan sisip', doc().ents.length);
+    await openFile('autocad.dxf', foreign, true);
+    d.getElementById('openUnit').value = '1';
+    click('#openReplace');
+    await until(() => !panelOpen(), 3000, 'ganti');
+    ok(doc().ents.length === 3 && doc().planes.length === 1 && doc().ents.every((x) => x.wp === doc().wp), 'Ganti: geometri ke 1 lantai', JSON.stringify(doc().planes));
+    ok(doc().ents[0].b.x === 3, 'satuan dipilih manual (mm)', JSON.stringify(doc().ents[0]));
+    w.__sketch.undo();
+    ok(snap(doc()) === snap(before), 'Undo mengembalikan gambar sebelum Ganti');
+    w.__sketch.setPlane(lt1.id);
+    const n1 = doc().ents.length;
+    await openFile('sendiri.dxf', own, true);
+    click('#openInsert');
+    await until(() => !panelOpen(), 3000, 'sisip sendiri');
+    const add2 = doc().ents.slice(n1);
+    const srcLvl = before.ents.filter((x) => x.wp === before.wp || x.wp === '*');
+    ok(add2.length === srcLvl.length && add2.every((x) => x.wp === lt1.id || x.wp === '*'), 'Sisip DXF sendiri: lantai aktif file itu', add2.length + ' vs ' + srcLvl.length);
+    ok(new Set(doc().ents.map((x) => x.id)).size === doc().ents.length, 'id unik setelah sisip sendiri');
+    w.__sketch.undo();
+    const n2 = doc().ents.length;
+    await openFile('rusak.dxf', 'bukan dxf sama sekali');
+    ok(doc().ents.length === n2 && !panelOpen(), 'file rusak: tidak berubah');
+    await openFile('foto.jpg', 'xx');
+    ok(doc().ents.length === n2 && !panelOpen(), 'bukan dxf/dwg: ditolak');
+    let dwgBuf = null;
+    try { const rs = await fetch('out/sample.dwg'); if (rs.ok) dwgBuf = await rs.arrayBuffer(); } catch (_) {}
+    if (dwgBuf) {
+      await openFile('contoh.dwg', dwgBuf, true);
+      ok(panelOpen(), 'DWG terbaca → panel');
+      click('#openReplace');
+      await until(() => !panelOpen(), 10000, 'ganti dwg');
+      ok(doc().ents.length > 1000, 'DWG dibuka', doc().ents.length);
+      ok(!/Gagal/.test(d.getElementById('toast').textContent), 'DWG besar tanpa galat', d.getElementById('toast').textContent);
+      const vs = w.__sketch.view, cvR = d.getElementById('cv').getBoundingClientRect();
+      const xsD = doc().ents.filter((x) => x.type === 'line').map((x) => x.a.x * vs.s + vs.ox);
+      ok(xsD.filter((x) => x >= 0 && x <= cvR.width).length > xsD.length * 0.9, 'DWG besar: zoom semua', JSON.stringify(vs));
+      const nBig = doc().ents.length;
+      await w.__sketch.flushSave();                                      // simpan otomatis (tertunda) selesai
+      await new Promise((res) => { f.onload = res; w.location.reload(); });
+      await until(() => f.contentWindow.__sketch && f.contentWindow.__sketch.doc.ents.length === nBig, 15000, 'muat gambar besar');
+      ok(true, 'gambar besar tersimpan & dimuat lagi setelah tutup-buka');
+    }
+
     // ===== 48. gambar lama (tanpa lantai) dibuka =====
     w.localStorage.setItem('sketchdxf.doc', JSON.stringify({ layers: [{ name: '0', color: 7, visible: true }], cur: '0', gridMm: 1000, dimUnits: 'mm',
       ents: [{ id: 1, layer: '0', type: 'line', a: { x: 0, y: 0 }, b: { x: 1000, y: 0 } }] }));

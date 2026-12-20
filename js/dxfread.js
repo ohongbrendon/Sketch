@@ -263,7 +263,7 @@
   const det = (m) => m[0] * m[3] - m[1] * m[2];
   const rotM = (deg) => { const r = deg * Math.PI / 180, c = Math.cos(r), s = Math.sin(r); return deg % 360 === 0 ? [1, 0, 0, 1, 0, 0] : [c, s, -s, c, 0, 0]; };
   const angOf = (v) => norm360(Math.atan2(v.y, v.x) * 180 / Math.PI);
-  const clean = (v) => { const r = Math.round(v * 1e9) / 1e9; return Object.is(r, -0) ? 0 : r; };
+  const clean = (v) => { const r = Math.round(v * 1e4) / 1e4; return Object.is(r, -0) ? 0 : r; };
   const cp = (p) => ({ x: clean(p.x), y: clean(p.y) });
 
   // pecah bulge menjadi titik
@@ -297,9 +297,10 @@
     }
   }
 
-  function build(model) {
+  // forceK: faktor satuan → mm pilihan pengguna (abaikan tebakan)
+  function build(model, forceK) {
     // inci/kaki sering hanya bawaan template AutoCAD → diperlakukan seperti tanpa satuan (ditebak dari bentang)
-    let k = model.units === 1 || model.units === 2 ? 0 : UNIT_MM[model.units];
+    let k = forceK > 0 ? forceK : model.units === 1 || model.units === 2 ? 0 : UNIT_MM[model.units];
     const guessed = !k;
     if (!k) {
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;

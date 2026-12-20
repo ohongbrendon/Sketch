@@ -40,6 +40,9 @@
   // ---------- state ----------
   const newDoc = () => Space.migrate({ layers: [{ name: '0', color: 7, visible: true }], cur: '0', gridMm: 1000, dimUnits: 'mm', ents: [] });
   let doc = loadJSON(KEY_DOC) || newDoc();
+  // gambar besar (mis. DWG yang dibuka) disimpan di IndexedDB; localStorage hanya berisi penanda {idb:true}
+  let bootIdb = !!(doc && doc.idb), docInIdb = bootIdb, idbSaveT = null;
+  if (bootIdb) doc = newDoc();
   if (!doc.layers || !doc.ents) doc = newDoc();
   if (!doc.dimUnits) doc.dimUnits = 'mm';
   Space.migrate(doc);
@@ -68,7 +71,29 @@
   let W = 0, H = 0, dpr = 1;
 
   function loadJSON(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (_) { return null; } }
-  function saveDoc() { try { localStorage.setItem(KEY_DOC, JSON.stringify(doc)); } catch (_) { toast('Gagal menyimpan otomatis'); } }
+  const BIG_DOC = 2e6;   // karakter JSON; di atas ini simpan ke IndexedDB
+  function saveDoc() {
+    if (bootIdb) return;                         // gambar besar masih dimuat: jangan timpa
+    const s = JSON.stringify(doc);
+    if (s.length < BIG_DOC) {
+      try {
+        localStorage.setItem(KEY_DOC, s);
+        if (docInIdb) { docInIdb = false; clearTimeout(idbSaveT); idb.del('doc').catch(() => {}); }
+        return;
+      } catch (_) { /* penuh → IndexedDB */ }
+    }
+    try { localStorage.setItem(KEY_DOC, '{"idb":true}'); } catch (_) {}
+    docInIdb = true;
+    clearTimeout(idbSaveT);
+    idbSaveT = setTimeout(flushSave, 300);
+  }
+  // tulis gambar besar ke IndexedDB sekarang (juga saat aplikasi ditutup / ke latar belakang)
+  function flushSave() {
+    if (!docInIdb || idbSaveT == null) return Promise.resolve();
+    clearTimeout(idbSaveT); idbSaveT = null;
+    return idb.set('doc', JSON.stringify(doc), 60000).catch(() => toast('Gagal menyimpan otomatis'));
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
   function saveSettings() { settings.tool = tool; localStorage.setItem(KEY_SET, JSON.stringify(settings)); }
 
   // ---------- koordinat ----------
@@ -177,7 +202,8 @@
   // ---------- perubahan dokumen ----------
   function commit(fn) {
     undoStack.push(JSON.stringify(doc));
-    if (undoStack.length > 100) undoStack.shift();
+    // batasi memori undo (gambar besar): maks 100 langkah & ±60 juta karakter
+    while (undoStack.length > 1 && (undoStack.length > 100 || undoStack.reduce((a, x) => a + x.length, 0) > 6e7)) undoStack.shift();
     redoStack = [];
     fn();
     if (!Space.plane(doc, doc.wp)) doc.wp = Space.levels(doc)[0].id;
@@ -1010,7 +1036,7 @@
         r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
       });
     },
-    async op(mode, fn) {
+    async op(mode, fn, ms = 4000) {
       const work = (async () => {
         const db = await this.open();
         return new Promise((res, rej) => {
@@ -1019,10 +1045,10 @@
         });
       })();
       // jangan sampai aplikasi tertahan bila penyimpanan browser tidak merespons
-      return Promise.race([work, new Promise((_, rej) => setTimeout(() => rej(new Error('idb timeout')), 4000))]);
+      return Promise.race([work, new Promise((_, rej) => setTimeout(() => rej(new Error('idb timeout')), ms))]);
     },
-    get(k) { return this.op('readonly', (s) => s.get(k)); },
-    set(k, v) { return this.op('readwrite', (s) => s.put(v, k)); },
+    get(k, ms) { return this.op('readonly', (s) => s.get(k), ms); },
+    set(k, v, ms) { return this.op('readwrite', (s) => s.put(v, k), ms); },
     del(k) { return this.op('readwrite', (s) => s.delete(k)); },
   };
   function loadImage(src) {
@@ -1504,14 +1530,15 @@
   }
 
   function fitAll() {
-    const pts = visibleEnts().concat(refs()).flatMap(entPoints);
+    const pts = [];
+    for (const e of visibleEnts().concat(refs())) for (const p of entPoints(e)) pts.push(p);
     if (doc.bg && bgImg && doc.bg.visible !== false) {
       const b = doc.bg;
       [[0, 0], [b.w, 0], [b.w, b.h], [0, b.h]].forEach(([u, v]) => pts.push(Edit.rotPt({ x: b.x + u, y: b.y + v }, { x: b.x, y: b.y }, b.rot || 0)));
     }
     if (!pts.length) { view.s = 0.05; view.ox = 60; view.oy = H - 60; render(); return; }
-    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
-    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;   // tanpa Math.min(...): gambar besar
+    for (const p of pts) { if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; }
     const w = Math.max(x1 - x0, 1), h = Math.max(y1 - y0, 1);
     view.s = Math.min((W - 80) / w, (H - 80) / h, 50);
     view.ox = W / 2 - (x0 + w / 2) * view.s;
@@ -1815,7 +1842,7 @@
   document.querySelectorAll('[data-kusen]').forEach((b) => { b.onclick = () => { $('#txtIn').value = b.dataset.kusen; $('#txtIn').focus(); }; });
 
   // ---------- panel ----------
-  const PANELS = ['#layerPanel', '#setPanel', '#textPanel', '#pickPanel', '#gridPanel', '#photoPanel', '#exportPanel', '#levelPanel'];
+  const PANELS = ['#layerPanel', '#setPanel', '#textPanel', '#pickPanel', '#gridPanel', '#photoPanel', '#exportPanel', '#levelPanel', '#openPanel'];
   function closePanels(fromCanvas) {
     // panel teks & grid berisi isian: jangan tutup diam-diam saat kanvas disentuh pena
     PANELS.forEach((s) => { if (!(fromCanvas && (s === '#gridPanel'))) $(s).classList.add('hidden'); });
@@ -2080,7 +2107,7 @@
   $('#exportClose').onclick = closePanels;
   $('#exDxf').onclick = () => {
     closePanels();
-    const n = download(DXF.write(doc), '');
+    const n = download(DXF.write(doc, { embed: true }), '');
     if (n) toast('Tersimpan: ' + n);
   };
   $('#exArs').onclick = () => {
@@ -2098,9 +2125,116 @@
     if (n) toast(`${n}: ${r.axes} as, ${r.cols} kolom, ${r.levels} lantai`);
   };
 
+  // ---------- buka DXF / DWG ----------
+  let pending = null;   // file yang sudah dibaca, menunggu pilihan Ganti / Sisipkan
+  const openDone = (r) => { const h = window.__sketch && window.__sketch.onOpened; if (h) h(r); };
+  function decodeText(buf) {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); }
+    catch (_) { return new TextDecoder('windows-1252').decode(buf); }   // DXF lama (ANSI)
+  }
+  const fileLtype = (lt) => (/CENT/i.test(lt) ? 'CENTER' : /DASH|HIDDEN/i.test(lt) ? 'DASHED' : 'CONTINUOUS');
+  function mergeLayers(list) {
+    for (const l of list) {
+      if (doc.layers.some((x) => x.name === l.name)) continue;
+      const L = { name: l.name, color: l.color || 7, visible: l.visible !== false };
+      const lt = fileLtype(l.ltype || '');
+      if (lt !== 'CONTINUOUS') L.ltype = lt;
+      doc.layers.push(L);
+    }
+  }
+  $('#openBtn').onclick = () => { closePanels(); const i = $('#openFile'); i.value = ''; i.click(); };
+  $('#openClose').onclick = () => { pending = null; closePanels(); };
+  $('#openFile').onchange = async (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    const kind = ((file.name.match(/\.([^.]+)$/) || [])[1] || '').toLowerCase();
+    if (kind !== 'dxf' && kind !== 'dwg') { toast('Pilih file .dxf atau .dwg'); return openDone('bad'); }
+    try {
+      let emb = null, model = null, built = null;
+      if (kind === 'dxf') {
+        const text = decodeText(await file.arrayBuffer());
+        emb = DXFRead.embedded(text);
+        if (emb) Space.migrate(emb);
+        else model = DXFRead.parse(text);
+      } else {
+        toast('Membaca DWG… (pertama kali mengunduh pembaca ±8 MB)');
+        model = await DWGRead.load(await file.arrayBuffer(), 'dwg');
+      }
+      if (model) {
+        built = DXFRead.build(model);
+        if (!built.ents.length) { toast('Tidak ada objek yang bisa dibaca di ' + file.name); return openDone('empty'); }
+      }
+      pending = { name: file.name, emb, model, built };
+      if (!doc.ents.length) { applyOpen('replace'); return openDone('replaced'); }
+      $('#openName').textContent = file.name;
+      $('#openWhere').textContent = curPlane() ? curPlane().name : 'lantai aktif';
+      $('#openUnitRow').classList.toggle('hidden', !!emb);
+      if (emb) {
+        $('#openInfo').textContent = `Gambar dari aplikasi ini: ${Space.levels(emb).length} lantai, ${emb.ents.length} objek — dibuka lengkap (dinding, ruang, kolom, tampak). Sisipkan = objek lantai aktif file itu saja.`;
+      } else {
+        const sel = $('#openUnit'), v = String(built.scale);
+        if (![...sel.options].some((o) => o.value === v)) sel.add(new Option(v + ' mm', v));
+        sel.value = v;
+        $('#openInfo').textContent = `${built.ents.length} objek, ${built.layers.length} layer` +
+          (built.skipped ? `, ${built.skipped} objek dilewati (arsir, gambar, dll.)` : '') +
+          (built.truncated ? ' — terlalu besar, sebagian saja' : '') +
+          (built.guessed ? '. Satuan tidak tercantum: ditebak, periksa di bawah.' : '.');
+      }
+      closePanels(); $('#openPanel').classList.remove('hidden');
+      openDone('panel');
+    } catch (err) {
+      toast('Gagal membuka ' + file.name + ': ' + ((err && err.message) || err));
+      openDone('error');
+    }
+  };
+  function applyOpen(mode) {
+    const P = pending; pending = null; closePanels();
+    if (!P) return;
+    let n = 0;
+    const plain = (x) => JSON.parse(JSON.stringify(x));
+    commit(() => {
+      if (P.emb) {
+        const src = P.emb;
+        if (mode === 'replace') { doc = plain(src); delete doc.bg; Space.migrate(doc); n = doc.ents.length; return; }
+        const sp = Space.plane(src, src.wp), from = sp && sp.kind === 'level' ? sp.id : Space.levels(src)[0].id;
+        mergeLayers(src.layers);
+        for (const e of src.ents) {
+          if (e.wp !== from && e.wp !== '*') continue;
+          const c = plain(e); c.id = nextId++; if (c.wp !== '*') c.wp = doc.wp;
+          doc.ents.push(c); n++;
+        }
+        return;
+      }
+      const k = parseFloat($('#openUnit').value);
+      const b = k > 0 && k !== P.built.scale ? DXFRead.build(P.model, k) : P.built;
+      if (mode === 'replace') doc = Object.assign(newDoc(), { gridMm: doc.gridMm, dimUnits: doc.dimUnits });
+      mergeLayers(b.layers);
+      for (const e of b.ents) { e.id = nextId++; e.wp = doc.wp; doc.ents.push(e); n++; }
+    });
+    nextId = Math.max(nextId, doc.ents.reduce((m, e) => Math.max(m, e.id || 0), 0) + 1);
+    if (mode === 'replace') for (const k of Object.keys(views)) delete views[k];
+    clearSel(); lastId = null; chain = null;
+    fitAll();
+    toast(`${P.name}: ${n} objek ${mode === 'replace' ? 'dibuka' : 'disisipkan'}`);
+    openDone(mode);
+  }
+  $('#openReplace').onclick = () => applyOpen('replace');
+  $('#openInsert').onclick = () => applyOpen('insert');
+
   // mulai
   refreshUI();
   resize();
   restorePhoto();
-  window.__sketch = { get doc() { return doc; }, get view() { return view; }, get sel() { return [...selIds]; }, setPhotoFile, setPlane, scene3d: () => scene() }; // untuk tes
+  if (bootIdb) {
+    toast('Memuat gambar…');
+    idb.get('doc', 60000).then((str) => {
+      const d = str && JSON.parse(str);
+      bootIdb = false;
+      if (!d || !d.layers || !d.ents) return toast('Gambar besar tidak ditemukan');
+      doc = d;
+      nextId = doc.ents.reduce((m, e) => Math.max(m, e.id || 0), 0) + 1;
+      afterDocSwap(); fitAll();
+    }).catch(() => { bootIdb = false; toast('Gagal memuat gambar besar'); });
+  }
+  window.__sketch = { get doc() { return doc; }, get view() { return view; }, get sel() { return [...selIds]; }, setPhotoFile, setPlane, undo, flushSave, scene3d: () => scene() }; // untuk tes
 })();
