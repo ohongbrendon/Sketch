@@ -95,6 +95,12 @@ def main() -> int:
         print("3D FAIL:", repr(e))
         ok = False
 
+    try:
+        ok = check_str_script(pre(dom, "str3d"), pre(dom, "str")) and ok
+    except Exception as e:  # noqa: BLE001
+        print("sketsa_ke_str FAIL:", repr(e))
+        ok = False
+
     print("ALL OK" if ok else "FAILED")
     return 0 if ok else 1
 
@@ -166,6 +172,56 @@ def check_3d(raw3d, rawstr) -> bool:
     scol = [p for p in sm.query("POLYLINE") if p.dxf.layer == "KOLOM"]
     chk(sorted((round(p.dxf.elevation.z), round(p.dxf.thickness)) for p in scol) == [(0, 4000), (4000, 3500)], "STR kolom z/tinggi")
     print("3D:", "OK" if not fails else "FAIL " + "; ".join(fails))
+    return not fails
+
+
+def check_str_script(raw3d, rawold) -> bool:
+    """tools/sketsa_ke_str.py: lantai & level kolom dari DXF 3D; DXF lama butuh --level-*."""
+    import openpyxl
+    script = ROOT.parent / "tools" / "sketsa_ke_str.py"
+    fails = []
+    with tempfile.TemporaryDirectory() as td:
+        td = pathlib.Path(td)
+
+        def book():
+            wb = openpyxl.Workbook()
+            wb.active.title = "LANTAI"
+            wb["LANTAI"].append(["Kode (story ETABS)", "Nama gambar", "Elevasi (m)", "Prefix balok"])
+            wb["LANTAI"].append(["BASE", "BASE", 0, ""])
+            wb.create_sheet("GRID").append(["Label", "Arah", "Koordinat (mm)", "Keterangan"])
+            wb.create_sheet("KOLOM").append(["ID", "X (mm)", "Y (mm)", "Level bawah", "Level atas", "Dim X", "Dim Y", "Rot", "Bentuk", "Tipe", "Ket"])
+            x = td / "in.xlsx"
+            wb.save(x)
+            return x
+
+        def run(raw, *args):
+            d = td / "s.dxf"
+            d.write_bytes(json.loads(raw).encode("utf-8"))
+            x = book()
+            r = subprocess.run([sys.executable, str(script), str(d), str(x), *args], capture_output=True, text=True, encoding="utf-8")
+            return r, x
+
+        r, x = run(raw3d)
+        if r.returncode:
+            fails.append("3D exit %d: %s" % (r.returncode, r.stderr.strip()[-200:]))
+        else:
+            wb = openpyxl.load_workbook(x)
+            lan = [tuple(row[:3]) for row in wb["LANTAI"].iter_rows(min_row=2, values_only=True)]
+            kol = sorted(tuple(row[3:5]) for row in wb["KOLOM"].iter_rows(min_row=2, values_only=True))
+            if lan != [("BASE", "BASE", 0), ("LT1", "LT1", 4)]:
+                fails.append("LANTAI " + str(lan))
+            if kol != [("BASE", "LT1"), ("LT1", None)]:
+                fails.append("KOLOM level " + str(kol))
+            if "LT1" not in r.stdout or "atap" not in r.stdout.lower():
+                fails.append("peringatan kolom teratas: " + r.stdout)
+        r, _ = run(rawold)
+        if r.returncode == 0:
+            fails.append("DXF lama tanpa --level-* harus error")
+        r, x = run(rawold, "--level-bawah", "BASE", "--level-atas", "LT1")
+        kol = [tuple(row[3:5]) for row in openpyxl.load_workbook(x)["KOLOM"].iter_rows(min_row=2, values_only=True)]
+        if r.returncode or kol != [("BASE", "LT1")]:
+            fails.append("DXF lama dengan --level-*: %s %s" % (r.stderr[-200:], kol))
+    print("sketsa_ke_str:", "OK" if not fails else "FAIL " + "; ".join(fails))
     return not fails
 
 
