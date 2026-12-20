@@ -14,6 +14,7 @@
 <script src="../js/gridas.js"></script>
 <script src="../js/arch.js"></script>
 <script src="../js/space.js"></script>
+<script src="../js/view3d.js"></script>
 <script>
 const results = [];
 function test(name, fn) {
@@ -440,6 +441,34 @@ test('DXF 3D: write, writeStr, writeArs per lantai', () => {
 });
 document.getElementById('dxf3d').textContent = (() => { try { return JSON.stringify(DXF.write(doc3d)); } catch (e) { return ''; } })();
 document.getElementById('str3d').textContent = (() => { try { return JSON.stringify(DXF.writeStr(doc3d).text); } catch (e) { return ''; } })();
+
+// ---- View3D ----
+test('View3D.scene isi & tinggi', () => {
+  const sc = View3D.scene(doc3d, new Set(), () => '#ffffff');
+  const kinds = {}; sc.faces.forEach((f) => { kinds[f.kind] = (kinds[f.kind] || 0) + 1; });
+  // dinding terbuka: 2 muka + 2 tutup ujung; 2 kolom × 5; 2 lantai ruang
+  ok(kinds.wall === 4 && kinds.col === 10 && kinds.room === 2, JSON.stringify(kinds));
+  const wz = Math.max(...sc.faces.filter((f) => f.kind === 'wall').flatMap((f) => f.pts.map((p) => p.z)));
+  eq(wz, 4000);
+  const ctop = Math.max(...sc.faces.filter((f) => f.kind === 'col').flatMap((f) => f.pts.map((p) => p.z)));
+  eq(ctop, 7500);
+  const beam = sc.edges.find((e) => e.src === 6);
+  ok(beam && near3(beam.a, 0, 0, 4000) && near3(beam.b, 0, 5000, 4000), JSON.stringify(beam));
+  ok(sc.edges.some((e) => e.src === 8) && sc.edges.some((e) => e.src === 10), 'busur & as');
+  const hid = View3D.scene(doc3d, new Set(['KOLOM']), () => '#fff');
+  ok(!hid.faces.some((f) => f.kind === 'col'), 'layer tersembunyi');
+});
+test('View3D.project preset', () => {
+  const top = Object.assign({ s:1, ox:0, oy:0 }, View3D.preset('top'));
+  const p = View3D.project(top, { x:10, y:20, z:5 });
+  eq(p.x, 10); eq(p.y, -20);
+  const front = Object.assign({ s:1, ox:0, oy:0 }, View3D.preset('front'));
+  const q = View3D.project(front, { x:10, y:20, z:5 });
+  eq(q.x, 10); eq(q.y, -5); ok(q.d > View3D.project(front, { x:10, y:0, z:5 }).d, 'y lebih jauh');
+  const cam = Object.assign({}, View3D.preset('iso'));
+  View3D.fit(View3D.scene(doc3d, new Set(), () => '#fff'), cam, 800, 600);
+  ok(cam.s > 0 && isFinite(cam.ox) && isFinite(cam.oy), JSON.stringify(cam));
+});
 
 const failed = results.filter(r => r.startsWith('FAIL')).length;
 results.push(failed ? `FAIL ${failed}/${results.length}` : `PASS ${results.length}/${results.length}`);
