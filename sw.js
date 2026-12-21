@@ -1,7 +1,9 @@
 // Service worker Sketsa DXF: aplikasi tetap jalan tanpa internet.
 // Strategi: ambil dari cache dulu (cepat & offline), sambil mengunduh versi baru di belakang layar
 // untuk dipakai saat aplikasi dibuka berikutnya. Naikkan VERSION bila daftar FILES berubah.
-const VERSION = 'sketsa-dxf-v5';
+// install & pembaruan melewati cache HTTP browser (cache: reload / no-cache), supaya index.html dan
+// app.js selalu dari versi yang sama — kalau tercampur, tombol baru tampil tapi tidak berfungsi.
+const VERSION = 'sketsa-dxf-v6';
 // pustaka besar (pembaca DWG ±8 MB): cache terpisah, tidak dihapus saat VERSION naik
 const LIB_CACHE = 'sketsa-lib-0.9.16';
 const FILES = [
@@ -12,7 +14,7 @@ const FILES = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -37,7 +39,7 @@ self.addEventListener('fetch', (e) => {
   }
   e.respondWith(caches.open(VERSION).then(async (cache) => {
     const hit = await cache.match(req, { ignoreSearch: true });
-    const net = fetch(req).then(async (res) => {
+    const net = fetch(req, { cache: 'no-cache' }).then(async (res) => {
       if (res && res.ok) {
         const old = hit ? await hit.clone().text().catch(() => null) : null;
         const fresh = res.clone();

@@ -596,6 +596,10 @@ async function run() {
     ok(doc().ents.length === n2 && !panelOpen(), 'file rusak: tidak berubah');
     await openFile('foto.jpg', 'xx');
     ok(doc().ents.length === n2 && !panelOpen(), 'bukan dxf/dwg: ditolak');
+    await openFile('document:1234', foreign, true);
+    ok(panelOpen(), 'nama tanpa ekstensi (Android): DXF dikenali dari isinya');
+    click('#openClose');
+    ok(doc().ents.length === n2 && !panelOpen(), 'tutup panel: tidak berubah');
     let dwgBuf = null;
     try { const rs = await fetch('out/sample.dwg'); if (rs.ok) dwgBuf = await rs.arrayBuffer(); } catch (_) {}
     if (dwgBuf) {

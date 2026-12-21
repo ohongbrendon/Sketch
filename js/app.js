@@ -2142,23 +2142,34 @@
       doc.layers.push(L);
     }
   }
+  // jenis file dari ekstensi; bila tidak ada (pemilih file Android kadang memberi nama tanpa ekstensi), dari isinya
+  function sniffKind(name, buf) {
+    const ext = ((name.match(/\.([^.\/:]+)$/) || [])[1] || '').toLowerCase();
+    if (ext === 'dxf' || ext === 'dwg') return ext;
+    const head = new Uint8Array(buf, 0, Math.min(buf.byteLength, 4096));
+    if (String.fromCharCode(...head.subarray(0, 4)) === 'AC10') return 'dwg';
+    if (ext) return null;
+    if (/(^|\n)\s*0\s*\r?\n\s*SECTION\b/.test(String.fromCharCode(...head))) return 'dxf';
+    return null;
+  }
   $('#openBtn').onclick = () => { closePanels(); const i = $('#openFile'); i.value = ''; i.click(); };
   $('#openClose').onclick = () => { pending = null; closePanels(); };
   $('#openFile').onchange = async (ev) => {
     const file = ev.target.files && ev.target.files[0];
     if (!file) return;
-    const kind = ((file.name.match(/\.([^.]+)$/) || [])[1] || '').toLowerCase();
-    if (kind !== 'dxf' && kind !== 'dwg') { toast('Pilih file .dxf atau .dwg'); return openDone('bad'); }
     try {
+      const buf = await file.arrayBuffer();
+      const kind = sniffKind(file.name, buf);
+      if (!kind) { toast('Pilih file .dxf atau .dwg'); return openDone('bad'); }
       let emb = null, model = null, built = null;
       if (kind === 'dxf') {
-        const text = decodeText(await file.arrayBuffer());
+        const text = decodeText(buf);
         emb = DXFRead.embedded(text);
         if (emb) Space.migrate(emb);
         else model = DXFRead.parse(text);
       } else {
         toast('Membaca DWG… (pertama kali mengunduh pembaca ±8 MB)');
-        model = await DWGRead.load(await file.arrayBuffer(), 'dwg');
+        model = await DWGRead.load(buf, 'dwg');
       }
       if (model) {
         built = DXFRead.build(model);
