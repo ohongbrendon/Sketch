@@ -3,7 +3,8 @@
   'use strict';
   const $ = (s) => document.querySelector(s);
   const cv = $('#cv');
-  const ctx = cv.getContext('2d');
+  const mainCtx = cv.getContext('2d');
+  let ctx = mainCtx;   // diganti sementara ke kanvas cache saat merender lapisan gambar
 
   const KEY_DOC = 'sketchdxf.doc';
   const KEY_SET = 'sketchdxf.settings';
@@ -131,7 +132,45 @@
   const onLevel = () => Space.isLevel(curPlane());
   const inPlane = (e) => e.wp === doc.wp || (e.wp === '*' && onLevel());
   // objek yang tampil & bisa diedit di bidang aktif
-  const visibleEnts = () => { const h = hiddenSet(); return doc.ents.filter((e) => inPlane(e) && !h.has(e.layer)); };
+  // daftar objek tampil, di-cache per versi isi gambar / bidang / layer tersembunyi (dipanggil tiap gerakan pena)
+  let visMemo = null;
+  const visibleEnts = () => {
+    const h = hiddenSet(), k = entVer + '#' + doc.ents.length + '#' + doc.wp + '#' + onLevel() + '#' + [...h].join('|');
+    if (visMemo && visMemo.doc === doc && visMemo.ents === doc.ents && visMemo.k === k) return visMemo.list;
+    const list = doc.ents.filter((e) => inPlane(e) && !h.has(e.layer));
+    visMemo = { doc, ents: doc.ents, k, list };
+    return list;
+  };
+  // kotak batas tiap objek (cache per objek; dikosongkan saat dokumen berubah) → objek di luar layar dilewati,
+  // snap hanya memeriksa objek dekat pena. Gambar DWG besar jadi ringan.
+  let bbCache = new WeakMap();
+  let entVer = 0;   // naik setiap isi gambar berubah (cache kotak batas & lapisan gambar)
+  const resetBB = () => { bbCache = new WeakMap(); entVer++; };
+  function bbOf(pts, m) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of pts) { if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; }
+    return [x0 - m, y0 - m, x1 + m, y1 + m];
+  }
+  function entBB(e) {
+    let b = bbCache.get(e);
+    if (b) return b;
+    try {
+      switch (e.type) {
+        case 'line': b = bbOf([e.a, e.b], 0); break;
+        case 'pline': case 'room': b = bbOf(e.pts, 0); break;
+        case 'wall': b = bbOf(e.pts, (e.t || 0) / 2); break;
+        case 'circle': case 'arc': b = [e.c.x - e.r, e.c.y - e.r, e.c.x + e.r, e.c.y + e.r]; break;
+        case 'text': b = bbOf(Geom.textCorners(e), 0); break;
+        case 'col': b = bbOf(Arch.colCorners(e), 0); break;
+        case 'dim': { const P = Geom.dimParts(e, doc.dimUnits); b = bbOf(P.lines.flat().concat(P.text ? [P.text.p] : []), (P.text ? P.text.h : 0) * 3); break; }
+        default: b = [-Infinity, -Infinity, Infinity, Infinity];
+      }
+    } catch (_) { b = [-Infinity, -Infinity, Infinity, Infinity]; }
+    if (!b.every((v) => !Number.isNaN(v))) b = [-Infinity, -Infinity, Infinity, Infinity];
+    bbCache.set(e, b);
+    return b;
+  }
+  const nearBB = (e, p, tol) => { const b = entBB(e); return p.x >= b[0] - tol && p.x <= b[2] + tol && p.y >= b[1] - tol && p.y <= b[3] + tol; };
   // rujukan samar (tidak tersimpan, ikut snap): denah → dinding/kolom lantai bawah; tampak → garis level, as, kolom/dinding terpotong
   function refs() {
     if (refsCache) return refsCache;
@@ -177,7 +216,7 @@
     if (settings.snap) {
       const ex = exclude instanceof Set ? exclude : new Set(exclude != null ? [exclude] : []);
       const pool = visibleEnts().concat(refs());
-      const ents = ex.size ? pool.filter((e) => !ex.has(e.id)) : pool;
+      const ents = pool.filter((e) => !ex.has(e.id) && nearBB(e, raw, tol));
       const s = Geom.findSnap(raw, ents, tol, null, hiddenSet());
       if (s) return s;
       const x = intSnap(raw, tol, ex);
@@ -204,7 +243,7 @@
   function intSnap(raw, tol, ex) {
     const segs = [];
     for (const e of visibleEnts().concat(refs())) {
-      if ((ex && ex.has(e.id)) || !['line', 'pline', 'wall'].includes(e.type)) continue;
+      if ((ex && ex.has(e.id)) || !['line', 'pline', 'wall'].includes(e.type) || !nearBB(e, raw, tol)) continue;
       for (const P of Edit.prims(e)) if (P.k === 's' && Geom.segDist(raw, P.a, P.b) <= tol) segs.push(P);
       if (segs.length > 60) break;
     }
@@ -230,6 +269,7 @@
     while (undoStack.length > 1 && (undoStack.length > 100 || undoStack.reduce((a, x) => a + x.length, 0) > 6e7)) undoStack.shift();
     redoStack = [];
     fn();
+    resetBB();
     if (!Space.plane(doc, doc.wp)) doc.wp = Space.levels(doc)[0].id;
     refsCache = null; scene3d = null;
     saveDoc();
@@ -264,7 +304,7 @@
   function afterDocSwap(prevWp) {
     if (prevWp && Space.plane(doc, prevWp)) doc.wp = prevWp;
     Space.migrate(doc);
-    refsCache = null; scene3d = null;
+    refsCache = null; scene3d = null; resetBB();
     if (prevWp && doc.wp !== prevWp) { chain = null; if (views[doc.wp]) Object.assign(view, views[doc.wp]); else fitAll(); }
     for (const id of [...selIds]) { const e = entById(id); if (!e || !inPlane(e)) selIds.delete(id); }
     if (sel != null && !selIds.has(sel)) sel = selIds.size ? [...selIds].pop() : null;
@@ -370,7 +410,7 @@
     const tol = HIT_PX / view.s;
     const h = hiddenSet();
     const ok = (e) => !h.has(e.layer) && Geom.hitTest(raw, e, tol);
-    const rev = visibleEnts().reverse();
+    const rev = visibleEnts().slice().reverse();
     return rev.find((e) => e.type !== 'room' && e.type !== 'wall' && ok(e)) || rev.find((e) => e.type === 'wall' && ok(e))
       || rev.find((e) => e.type === 'room' && ok(e));
   }
@@ -400,6 +440,7 @@
         const dx = s.pt.x - draft.start.x, dy = s.pt.y - draft.start.y;
         if (dx || dy) {
           for (const [id, o] of draft.orig) { const i = idxById(id); if (i >= 0) doc.ents[i] = Geom.moveEnt(o, dx, dy); }
+          entVer++;
           draft.moved = true;
         }
         hover = s; break;
@@ -1167,10 +1208,45 @@
     ctx.setLineDash(total < 10 ? [] : px);
   }
 
+  // ---------- lapisan gambar (cache) ----------
+  // Gambar diam dirender sekali ke kanvas tersembunyi; gerakan pena (snap, pratinjau) hanya menempelkannya lalu
+  // menggambar pilihan/pratinjau di atasnya. Saat geser/zoom gambar besar: kanvas cache ditransformasi dulu,
+  // dirender ulang tajam setelah tampilan diam 150 ms.
+  let base = null, baseCtx = null, baseKey = '', baseVk = '', baseView = null, baseMs = 0, settleT = null;
+  function sceneKey() {
+    const er = draft && draft.type === 'erase' ? draft.hits.size : 0;
+    return [entVer, doc.ents.length, doc.wp, doc.gridMm, doc.dimUnits, settings.units, er, bgImg ? 1 : 0, doc.bg ? JSON.stringify(doc.bg) : '',
+      doc.layers.map((l) => l.name + ':' + l.color + ':' + (l.tc == null ? '' : l.tc) + ':' + (l.ltype || '') + ':' + (l.visible !== false)).join('|'),
+      W, H, dpr].join('#');
+  }
   function draw() {
     raf = 0;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (mode3d) { View3D.draw(ctx, scene(), cam, W, H); return; }
+    if (!base || base.width !== cv.width || base.height !== cv.height) {
+      base = document.createElement('canvas'); base.width = cv.width; base.height = cv.height; baseCtx = base.getContext('2d'); baseKey = '';
+    }
+    const key = sceneKey(), vk = view.ox + ',' + view.oy + ',' + view.s;
+    if (key === baseKey && vk === baseVk) blitBase();
+    else if (key === baseKey && baseMs > 25 && baseView) {
+      // hanya tampilan yang berubah pada gambar berat: pratinjau cepat dari cache, render tajam setelah diam
+      const k = view.s / baseView.s;
+      ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#1b1f25'; ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * (view.ox - baseView.ox * k), dpr * (view.oy - baseView.oy * k));
+      ctx.drawImage(base, 0, 0, base.width / dpr, base.height / dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      clearTimeout(settleT); settleT = setTimeout(() => { baseKey = ''; render(); }, 150);
+    } else {
+      const t0 = performance.now();
+      ctx = baseCtx; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      try { drawScene(); } finally { ctx = mainCtx; }
+      baseMs = performance.now() - t0; baseKey = key; baseVk = vk; baseView = Object.assign({}, view);
+      blitBase();
+    }
+    drawOverlay();
+  }
+  function blitBase() { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(base, 0, 0); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); }
+  function drawScene() {
     ctx.fillStyle = '#1b1f25';
     ctx.fillRect(0, 0, W, H);
     drawGrid();
@@ -1182,17 +1258,57 @@
     for (const e of vis) if (e.type === 'room') { fade(e); drawRoom(e, ACI.of(e, layerOf(e.layer))); }
     drawWalls(vis.filter((e) => e.type === 'wall'), fade);
     ctx.globalAlpha = 1;
+    // objek di luar layar dilewati; garis/polyline/lingkaran/busur dikumpulkan per (warna, jenis garis, transparansi)
+    // lalu di-stroke sekali — jauh lebih cepat untuk gambar besar
+    const LM = new Map(doc.layers.map((l) => [l.name, l]));
+    const m = 2 / view.s, tl = toWorld(0, 0), br = toWorld(W, H);
+    const X0 = tl.x - m, X1 = br.x + m, Y0 = br.y - m, Y1 = tl.y + m, px1 = 1 / view.s;
+    const groups = new Map();
+    const group = (col, L, alpha) => {
+      const k = col + '|' + (L.ltype || '') + '|' + alpha;
+      let g = groups.get(k);
+      if (!g) groups.set(k, g = { col, L, alpha, ents: [], dots: [], ticks: [] });
+      return g;
+    };
     for (const e of vis) {
       if (e.type === 'room' || e.type === 'wall') continue;
-      const L = layerOf(e.layer);
+      const b = entBB(e);
+      if (b[2] < X0 || b[0] > X1 || b[3] < Y0 || b[1] > Y1) continue;
+      const L = LM.get(e.layer) || doc.layers[0];
       const col = ACI.of(e, L);
-      fade(e);
-      if (e.type === 'text') drawText(e, col);
-      else if (e.type === 'dim') drawDim(e, col);
-      else if (e.type === 'col') drawCol(e, col);
-      else { setLtype(L); strokeEnt(e, col, 1.6); ctx.setLineDash([]); }
-      ctx.globalAlpha = 1;
+      const alpha = draft && draft.type === 'erase' && draft.hits.has(e.id) ? 0.25 : 1;
+      const tiny = b[2] - b[0] < px1 && b[3] - b[1] < px1;
+      if (e.type === 'text') {
+        const hp = e.h * view.s;
+        if (hp >= 3) { ctx.globalAlpha = alpha; drawText(e, col); ctx.globalAlpha = 1; }
+        else if (hp >= 0.4) group(col, L, alpha).ticks.push(e);   // teks sangat kecil: garis tipis selebar teks
+        continue;
+      }
+      if (tiny && e.type !== 'col') { group(col, L, alpha).dots.push(b); continue; }
+      if (e.type === 'dim') { ctx.globalAlpha = alpha; drawDim(e, col); ctx.globalAlpha = 1; continue; }
+      if (e.type === 'col') { ctx.globalAlpha = alpha; drawCol(e, col); ctx.globalAlpha = 1; continue; }
+      group(col, L, alpha).ents.push(e);
     }
+    // sambungan/ujung bulat mahal untuk ratusan ribu titik; pada tebal 1,6 px tidak terlihat bedanya
+    ctx.lineJoin = 'bevel'; ctx.lineCap = 'butt';
+    for (const g of groups.values()) {
+      ctx.globalAlpha = g.alpha; ctx.strokeStyle = g.col;
+      if (g.ents.length) {
+        setLtype(g.L); ctx.lineWidth = 1.6; ctx.beginPath();
+        for (const e of g.ents) tracePath(e, true);
+        ctx.stroke(); ctx.setLineDash([]);
+      }
+      if (g.dots.length || g.ticks.length) {
+        ctx.lineWidth = 1.2; ctx.beginPath();
+        for (const b of g.dots) { const s0 = toScreen({ x: (b[0] + b[2]) / 2, y: (b[1] + b[3]) / 2 }); ctx.moveTo(s0.x - 0.6, s0.y); ctx.lineTo(s0.x + 0.6, s0.y); }
+        for (const e of g.ticks) { const k = Geom.textCorners(e), a = toScreen(k[0]), c = toScreen(k[1]); ctx.moveTo(a.x, a.y); ctx.lineTo(c.x, c.y); }
+        ctx.save(); ctx.globalAlpha *= 0.6; ctx.stroke(); ctx.restore();
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+  function drawOverlay() {
+    const h = hiddenSet();
     for (const id of selIds) {
       const e = entById(id);
       if (!e || h.has(e.layer)) continue;
@@ -1277,16 +1393,25 @@
     ctx.strokeStyle = '#2a4a32'; ctx.beginPath(); ctx.moveTo(o.x + 0.5, 0); ctx.lineTo(o.x + 0.5, H); ctx.stroke();
   }
 
-  function pathEnt(e) {
-    ctx.beginPath();
+  function pathEnt(e) { ctx.beginPath(); tracePath(e, false); }
+  // lintasan objek ke path aktif (tanpa beginPath, bisa digabung banyak objek). thin: titik polyline yang
+  // jaraknya < 0,7 px dilewati (gambar besar saat zoom jauh)
+  function tracePath(e, thin) {
     switch (e.type) {
       case 'line': { const a = toScreen(e.a), b = toScreen(e.b); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); break; }
       case 'pline': {
-        e.pts.forEach((p, i) => { const s = toScreen(p); i ? ctx.lineTo(s.x, s.y) : ctx.moveTo(s.x, s.y); });
+        const n = e.pts.length;
+        let lx = 0, ly = 0;
+        for (let i = 0; i < n; i++) {
+          const p = e.pts[i], x = p.x * view.s + view.ox, y = view.oy - p.y * view.s;
+          if (!i) { ctx.moveTo(x, y); lx = x; ly = y; continue; }
+          if (thin && i < n - 1 && Math.abs(x - lx) < 0.7 && Math.abs(y - ly) < 0.7) continue;
+          ctx.lineTo(x, y); lx = x; ly = y;
+        }
         if (e.closed) ctx.closePath();
         break;
       }
-      case 'circle': { const c = toScreen(e.c); ctx.arc(c.x, c.y, e.r * view.s, 0, Math.PI * 2); break; }
+      case 'circle': { const c = toScreen(e.c), r = e.r * view.s; ctx.moveTo(c.x + r, c.y); ctx.arc(c.x, c.y, r, 0, Math.PI * 2); break; }
       case 'wall': case 'room': case 'col': {
         const pts = e.type === 'col' ? Arch.colCorners(e) : e.pts;
         pts.forEach((p, i) => { const s = toScreen(p); i ? ctx.lineTo(s.x, s.y) : ctx.moveTo(s.x, s.y); });
@@ -1294,8 +1419,9 @@
         break;
       }
       case 'arc': {
-        const c = toScreen(e.c);
-        ctx.arc(c.x, c.y, e.r * view.s, -e.a0 * Math.PI / 180, -e.a1 * Math.PI / 180, true);
+        const c = toScreen(e.c), r = e.r * view.s, a0 = -e.a0 * Math.PI / 180;
+        ctx.moveTo(c.x + r * Math.cos(a0), c.y + r * Math.sin(a0));
+        ctx.arc(c.x, c.y, r, a0, -e.a1 * Math.PI / 180, true);
         break;
       }
     }
@@ -2322,7 +2448,7 @@
     nextId = t.nextId || doc.ents.reduce((m, e) => Math.max(m, e.id || 0), 0) + 1;
     bgImg = t.bgImg || null;
     t.doc = null; t.undo = t.redo = null; t.bgImg = null;   // keadaan kini di variabel aktif
-    refsCache = null; scene3d = null;
+    refsCache = null; scene3d = null; resetBB();
     saveTabs();
     if (t.view) Object.assign(view, t.view); else fitAll();
     if (doc.bg && !bgImg) restorePhoto();
@@ -2397,5 +2523,5 @@
     }).catch(() => { bootIdb = false; toast('Gagal memuat gambar besar'); });
   }
   window.__sketch = { get doc() { return doc; }, get view() { return view; }, get sel() { return [...selIds]; }, setPhotoFile, setPlane, undo, flushSave, newTab, switchTab, closeTab,
-    get tab() { return curTab; }, idle: () => tabBusy, get tabs() { return [...tabs.values()].map((t) => ({ id: t.id, name: t.name })); }, scene3d: () => scene(), drawNow: () => { cancelAnimationFrame(raf); draw(); } }; // untuk tes
+    get tab() { return curTab; }, idle: () => tabBusy, get tabs() { return [...tabs.values()].map((t) => ({ id: t.id, name: t.name })); }, scene3d: () => scene(), drawNow: (full) => { if (full) baseKey = ''; cancelAnimationFrame(raf); draw(); } }; // untuk tes
 })();

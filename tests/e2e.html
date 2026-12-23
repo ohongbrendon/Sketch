@@ -668,6 +668,19 @@ async function run() {
     ok(JSON.parse(w.localStorage.getItem('sketchdxf.tabs')).list.some((t) => t.name === 'Denah A'), 'indeks tab tersimpan');
     await w.__sketch.closeTab(tB);
     ok(w.__sketch.tab === tA && !w.__sketch.tabs.some((t) => t.id === tB) && w.localStorage.getItem('sketchdxf.doc.' + tB) === null, 'tutup tab: hilang dari daftar & penyimpanan');
+
+    // ===== gambar ringan: objek di luar layar dilewati, cache lapisan gambar ikut berubah =====
+    click('#tabAdd'); await w.__sketch.idle();
+    const tP = w.__sketch.tab;
+    click('[data-tool=line]'); stroke([[200, 400], [1000, 400]]);
+    const whites = () => { w.__sketch.drawNow(); const c = d.getElementById('cv'), q = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < q.length; i += 4) if (q[i] > 170 && q[i + 1] > 170 && q[i + 2] > 170 && Math.abs(q[i] - q[i + 2]) < 20) n++; return n; };   // garis putih (anti-alias)
+    ok(whites() > 300, 'garis tampil', whites());
+    { const v = w.__sketch.view, k = 60, cx = 600, cy = 400; v.ox = cx - (cx - v.ox) * k; v.oy = cy - (cy - v.oy) * k; v.s *= k; }
+    ok(whites() > 300, 'zoom ×60: garis yang kedua ujungnya di luar layar tetap tergambar', whites());
+    w.__sketch.undo();
+    ok(whites() === 0, 'undo: lapisan gambar (cache) diperbarui', whites());
+    w.__sketch.redo && w.__sketch.redo();
+    await w.__sketch.closeTab(tP);
     let dwgBuf = null;
     try { const rs = await fetch('out/sample.dwg'); if (rs.ok) dwgBuf = await rs.arrayBuffer(); } catch (_) {}
     if (dwgBuf) {
