@@ -30,6 +30,7 @@
     wall: 'Dinding: ketuk titik demi titik di sumbu dinding (atau ketik panjang). Ketuk titik terakhir lagi / Selesai untuk berhenti, ketuk titik awal untuk menutup.',
     room: 'Ruang: ketuk di dalam ruangan yang dibatasi dinding/garis, lalu beri nama.',
     col: 'Kolom: ketuk letak pusat kolom. Ukuran diketik di kotak bawah (mis. 300x300).',
+    measure: 'Ukur: ketuk titik demi titik (jarak, total, luas bila ≥ 3 titik), atau ketuk di dalam ruang / polyline tertutup / lingkaran untuk luasnya.',
     ucs: 'Tampak (UCS): di denah, ketuk garis as / garis / dinding → bidang gambar berputar jadi tampak vertikal di garis itu.',
   };
   const HINT_3D = '3D: seret pena / 1 jari untuk memutar, 2 jari untuk geser & zoom. Tombol atas: pandangan cepat.';
@@ -484,6 +485,7 @@
     if (tool === 'ucs') return ucsTap(raw);
     if (tool === 'arc') return arcTap(raw);
     if (tool === 'dim') return dimTap(raw);
+    if (tool === 'measure') return measureTap(raw);
     if (tool === 'trim' || tool === 'extend') return trimExtendTap(raw);
     if (tool === 'erase') return;
     if (tool === 'text') { const s = snapPoint(raw); hover = null; openText(null, s.pt); render(); return; }
@@ -1644,6 +1646,23 @@
         }
         break;
       }
+      case 'measure': {
+        const MC = '#ffd60a';
+        if (d.obj) {
+          pathEnt(d.obj.ent.type === 'room' ? { type: 'pline', pts: d.obj.ent.pts, closed: true } : d.obj.ent);
+          ctx.save(); ctx.globalAlpha = 0.18; ctx.fillStyle = MC; ctx.fill(); ctx.restore();
+          ctx.strokeStyle = MC; ctx.lineWidth = 2.5; ctx.stroke();
+          break;
+        }
+        const pts = d.pts.slice();
+        if (pts.length >= 3) { pathEnt({ type: 'pline', pts, closed: true }); ctx.save(); ctx.globalAlpha = 0.12; ctx.fillStyle = MC; ctx.fill(); ctx.restore(); }
+        if (pts.length >= 2) strokeEnt({ type: 'pline', pts, closed: false }, MC, 2);
+        pts.forEach((p) => dot(p, MC));
+        for (let i = 1; i < pts.length; i++) label({ x: (pts[i - 1].x + pts[i].x) / 2, y: (pts[i - 1].y + pts[i].y) / 2 }, fmtLen(Geom.dist(pts[i - 1], pts[i])));
+        const last = pts[pts.length - 1];
+        if (last && hover && hover.pt) { dashed(last, hover.pt, MC, 1.5); tip = { at: hover.pt, text: `${fmtLen(Geom.dist(last, hover.pt))}  ${angleTxt(last, hover.pt)}` }; }
+        break;
+      }
       case 'bgcal': {
         d.pts.forEach((p) => dot(p, '#ff4fd8'));
         const end = d.pts[1] || (hover && hover.pt);
@@ -1786,7 +1805,7 @@
     ls.value = doc.cur;
 
     const canFinish = (draft && (draft.type === 'pline' || draft.type === 'wall') && draft.pts.length >= 2) || (draft && draft.type === 'xform' && draft.op === 'copy' && draft.copies > 0) || bgMode === 'move';
-    const cancellable = (draft && ['pline', 'wall', 'arc', 'dim', 'xform', 'offset', 'bgcal'].includes(draft.type)) || bgMode === 'cal' || (tool === 'line' && chain && !draft);
+    const cancellable = (draft && ['pline', 'wall', 'arc', 'dim', 'xform', 'offset', 'bgcal', 'measure'].includes(draft.type)) || bgMode === 'cal' || (tool === 'line' && chain && !draft);
     $('#doneBtn').classList.toggle('hidden', !canFinish);
     $('#cancelBtn').classList.toggle('hidden', !cancellable || (bgMode === 'move'));
     const last = lastId != null ? entById(lastId) : null;
@@ -1798,6 +1817,8 @@
     if (cmd) { $('#cmdLabel').textContent = cmd.label; $('#cmdIn').placeholder = cmd.ph; }
     $('#wallTLabel').classList.toggle('hidden', tool !== 'wall');
     $('#freeBar').classList.toggle('hidden', tool !== 'free' || mode3d);
+    $('#measureBar').classList.toggle('hidden', tool !== 'measure' || mode3d);
+    if (tool === 'measure') showMeasure();
     $('#straight').value = String(settings.straight); $('#straightVal').textContent = settings.straight + '%';
     if (tool === 'wall') $('#wallT').value = String(settings.wallT);
 
@@ -2012,7 +2033,7 @@
   document.querySelectorAll('[data-kusen]').forEach((b) => { b.onclick = () => { $('#txtIn').value = b.dataset.kusen; $('#txtIn').focus(); }; });
 
   // ---------- panel ----------
-  const PANELS = ['#propPanel', '#layerPanel', '#setPanel', '#textPanel', '#pickPanel', '#gridPanel', '#photoPanel', '#exportPanel', '#levelPanel', '#openPanel'];
+  const PANELS = ['#qtyPanel', '#propPanel', '#layerPanel', '#setPanel', '#textPanel', '#pickPanel', '#gridPanel', '#photoPanel', '#exportPanel', '#levelPanel', '#openPanel'];
   function closePanels(fromCanvas) {
     // panel grid berisi isian & panel Properti (ikut objek yang dipilih): tidak tertutup saat kanvas disentuh pena
     PANELS.forEach((s) => { if (!(fromCanvas && (s === '#gridPanel' || s === '#propPanel'))) $(s).classList.add('hidden'); });
@@ -2431,6 +2452,121 @@
   }
   $('#openTab').onclick = () => applyOpen('tab');
   $('#openInsert').onclick = () => applyOpen('insert');
+
+  // ---------- alat Ukur ----------
+  function closedAt(raw) {
+    let best = null;
+    for (const e of visibleEnts()) {
+      let A = 0;
+      if (e.type === 'room' && Arch.inside(raw, e.pts)) A = Math.abs(Arch.area(e.pts));
+      else if (e.type === 'pline' && e.closed && e.pts.length >= 3 && Geom.inPoly(raw, e.pts)) A = Math.abs(Arch.area(e.pts));
+      else if (e.type === 'circle' && Geom.dist(raw, e.c) <= e.r) A = Math.PI * e.r * e.r;
+      else continue;
+      if (!best || A < best.area) best = { ent: e, area: A };   // yang terkecil = paling dalam
+    }
+    if (!best) return null;
+    const e = best.ent;
+    best.per = e.type === 'circle' ? 2 * Math.PI * e.r : Geom.entLength({ type: 'pline', pts: e.pts, closed: true });
+    best.name = e.type === 'room' ? (e.name || 'Ruang') : (TYPE_NAME[e.type] || e.type) + ' (' + e.layer + ')';
+    return best;
+  }
+  function measureTap(raw) {
+    const m = draft && draft.type === 'measure' && !draft.obj ? draft : null;
+    const s = snapPoint(raw, m && m.pts.length ? m.pts[m.pts.length - 1] : null);
+    if (!m) {
+      const obj = !s.kind || s.kind === 'grid' ? closedAt(raw) : null;
+      draft = obj ? { type: 'measure', pts: [], obj } : { type: 'measure', pts: [s.pt] };
+    } else if (Geom.dist(m.pts[m.pts.length - 1], s.pt) * view.s >= 2) m.pts.push(s.pt);
+    hover = null; refreshUI(); render();
+  }
+  const m2txt = (a) => (Math.abs(a) / 1e6).toFixed(3) + ' m²';   // di layar titik desimal seperti panjang; koma hanya untuk Excel
+  function measureText() {
+    const d = draft && draft.type === 'measure' ? draft : null;
+    if (!d) return 'Ketuk titik pertama, atau ketuk di dalam bidang tertutup.';
+    if (d.obj) return `${d.obj.name}: luas ${m2txt(d.obj.area)}, keliling ${fmtLen(d.obj.per)}`;
+    const P = d.pts;
+    if (P.length < 2) return 'Titik 1 dipasang — ketuk titik berikutnya.';
+    let tot = 0; for (let i = 1; i < P.length; i++) tot += Geom.dist(P[i - 1], P[i]);
+    const a = P[P.length - 2], b = P[P.length - 1];
+    let t = `Ruas ${fmtLen(Geom.dist(a, b))} (ΔX ${fmtLen(Math.abs(b.x - a.x))}, ΔY ${fmtLen(Math.abs(b.y - a.y))}, ${angleTxt(a, b)})  ·  Total ${fmtLen(tot)}`;
+    if (P.length >= 3) t += `  ·  Luas ${m2txt(Arch.area(P))}, keliling ${fmtLen(tot + Geom.dist(b, P[0]))}`;
+    return t;
+  }
+  function showMeasure() { $('#mInfo').textContent = measureText(); }
+  async function copyText(t, okMsg) {
+    try { await navigator.clipboard.writeText(t); toast(okMsg); }
+    catch (_) { prompt('Salin teks ini:', t); }
+  }
+  $('#mNew').onclick = () => { if (draft && draft.type === 'measure') draft = null; hover = null; refreshUI(); render(); };
+  $('#mCopy').onclick = () => copyText(measureText(), 'Hasil ukur disalin');
+
+  // ---------- rekap volume (untuk RAB) ----------
+  // baris: [lantai, kategori, uraian, jumlah, satuan]; angka memakai koma desimal (Excel Indonesia)
+  function qtyRows(all) {
+    const lv = Space.levels(doc), cur = curPlane();
+    const planes = all ? lv : Space.isLevel(cur) ? [cur] : lv;
+    const rows = [];
+    const n = (v, d) => +v.toFixed(d);
+    for (const pl of planes) {
+      const E = doc.ents.filter((e) => e.wp === pl.id);
+      const name = Space.label(pl);
+      const rooms = E.filter((e) => e.type === 'room');
+      let totR = 0;
+      for (const r of rooms) { const A = Math.abs(Arch.area(r.pts)) / 1e6; totR += A; rows.push([name, 'Ruang', r.name || 'Ruang', n(A, 2), 'm²']); }
+      if (rooms.length) rows.push([name, 'Ruang', 'Total luas ruang', n(totR, 2), 'm²']);
+      const walls = new Map();
+      for (const w of E.filter((e) => e.type === 'wall')) {
+        const g = walls.get(w.t) || { L: 0, A: 0 }; const L = Geom.entLength(w) / 1000; g.L += L; g.A += L * Space.height(doc, w) / 1000; walls.set(w.t, g);
+      }
+      for (const [t, g] of [...walls].sort((x, y) => x[0] - y[0])) {
+        rows.push([name, 'Dinding', `Dinding t=${t} mm — panjang`, n(g.L, 2), 'm']);
+        rows.push([name, 'Dinding', `Dinding t=${t} mm — luas (panjang × tinggi)`, n(g.A, 2), 'm²']);
+      }
+      const cols = new Map();
+      for (const c of E.filter((e) => e.type === 'col')) {
+        const k = `${c.bx}x${c.by}`; const g = cols.get(k) || { n: 0, V: 0 }; g.n++; g.V += c.bx * c.by * Space.height(doc, c) / 1e9; cols.set(k, g);
+      }
+      for (const [k, g] of cols) { rows.push([name, 'Kolom', `Kolom ${k} — jumlah`, g.n, 'bh']); rows.push([name, 'Kolom', `Kolom ${k} — volume beton`, n(g.V, 3), 'm³']); }
+      const lens = new Map(), areas = new Map();
+      for (const e of E) {
+        if (['line', 'pline', 'arc'].includes(e.type)) lens.set(e.layer, (lens.get(e.layer) || 0) + Geom.entLength(e) / 1000);
+        if (e.type === 'pline' && e.closed && e.pts.length >= 3) areas.set(e.layer, (areas.get(e.layer) || 0) + Math.abs(Arch.area(e.pts)) / 1e6);
+        if (e.type === 'circle') areas.set(e.layer, (areas.get(e.layer) || 0) + Math.PI * e.r * e.r / 1e6);
+      }
+      for (const [L, v] of [...lens].sort()) rows.push([name, 'Garis', `Panjang garis layer ${L}`, n(v, 2), 'm']);
+      for (const [L, v] of [...areas].sort()) rows.push([name, 'Bidang tertutup', `Luas polyline/lingkaran layer ${L}`, n(v, 3), 'm²']);
+    }
+    return rows;
+  }
+  const qtyCell = (v) => (typeof v === 'number' ? String(v).replace('.', ',') : String(v));
+  function buildQty() {
+    const all = $('#qAll').checked, rows = qtyRows(all), box = $('#qBody');
+    box.textContent = '';
+    if (!rows.length) { box.innerHTML = '<p class="note">Belum ada ruang, dinding, kolom atau garis di ' + (all ? 'gambar ini' : 'lantai ini') + '.</p>'; return rows; }
+    const tb = document.createElement('table'); tb.className = 'qty';
+    tb.innerHTML = '<tr><th>Lantai</th><th>Uraian</th><th>Jumlah</th><th></th></tr>';
+    for (const r of rows) {
+      const tr = document.createElement('tr');
+      for (const v of [r[0], r[2], qtyCell(r[3]), r[4]]) { const td = document.createElement('td'); td.textContent = v; tr.appendChild(td); }
+      tb.appendChild(tr);
+    }
+    box.appendChild(tb);
+    return rows;
+  }
+  const qtyTable = (sep) => [['Lantai', 'Kategori', 'Uraian', 'Jumlah', 'Satuan']].concat(qtyRows($('#qAll').checked))
+    .map((r) => r.map((v) => { const c = qtyCell(v); return sep === ';' && /[;"\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }).join(sep)).join('\r\n');
+  $('#mQty').onclick = () => togglePanel('#qtyPanel', buildQty);
+  $('#qClose').onclick = () => closePanels();
+  $('#qAll').onchange = () => buildQty();
+  $('#qCopy').onclick = () => copyText(qtyTable('\t'), 'Rekap disalin — tempel di Excel');
+  $('#qShare').onclick = async () => {
+    const name = tabBase() + '_rekap.csv', f = new File(['\ufeff' + qtyTable(';')], name, { type: 'text/csv' });
+    if (navigator.canShare && navigator.share && navigator.canShare({ files: [f] })) {
+      try { await navigator.share({ files: [f], title: name }); return toast('Dibagikan: ' + name); } catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast('Tersimpan di Download: ' + name);
+  };
 
   // ---------- panel Properti (seperti AutoCAD) ----------
   // Semua objek terpilih: jenis, layer, warna. Satu objek: geometri (bisa diedit). Panjang dalam satuan tampilan (m/mm).

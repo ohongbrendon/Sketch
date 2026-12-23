@@ -723,6 +723,41 @@ async function run() {
     click('#propClose');
     await w.__sketch.closeTab(tQ);
 
+    // ===== alat Ukur + rekap volume =====
+    click('#tabAdd'); await w.__sketch.idle();
+    const tM = w.__sketch.tab;
+    click('[data-tool=rect]'); stroke([[300, 200], [400, 260], [500, 350]]);
+    const rq = doc().ents[0], RW = Math.abs(rq.pts[2].x - rq.pts[0].x), RH = Math.abs(rq.pts[2].y - rq.pts[0].y);
+    const toScr = (p) => { const v = w.__sketch.view; return [p.x * v.s + v.ox, v.oy - p.y * v.s]; };
+    const tapAt = (p) => { const q = toScr(p); stroke([q, q]); };
+    click('[data-tool=measure]');
+    ok(!d.getElementById('measureBar').classList.contains('hidden'), 'bar Ukur tampil');
+    const mi = () => d.getElementById('mInfo').textContent;
+    tapAt(rq.pts[0]); tapAt(rq.pts[1]);
+    const fm = (mm) => (mm / 1000).toFixed(3);
+    ok(mi().includes('Ruas') && mi().includes(fm(RW)), 'ukur ruas', mi());
+    tapAt(rq.pts[2]);
+    ok(mi().includes('Total ' + fm(RW + RH)) && mi().includes('Luas ' + (RW * RH / 2 / 1e6).toFixed(3)), 'total & luas 3 titik', mi());
+    tapAt(rq.pts[3]);
+    ok(mi().includes('Luas ' + (RW * RH / 1e6).toFixed(3)), 'luas 4 titik = persegi', mi());
+    click('#mNew');
+    tapAt({ x: (rq.pts[0].x + rq.pts[2].x) / 2 + RW / 7, y: (rq.pts[0].y + rq.pts[2].y) / 2 + RH / 7 });
+    ok(mi().includes('luas ' + (RW * RH / 1e6).toFixed(3)) && mi().includes('Polyline'), 'ketuk di dalam: luas bidang tertutup', mi());
+    let clip = null;
+    Object.defineProperty(w.navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { clip = t; } } });
+    click('#mCopy'); await until(() => clip != null, 2000, 'salin ukur');
+    ok(clip.includes('luas'), 'salin hasil ukur', clip);
+    click('#mQty');
+    ok(!d.getElementById('qtyPanel').classList.contains('hidden') && d.querySelectorAll('#qBody tr').length >= 3, 'panel rekap', d.getElementById('qBody').textContent);
+    clip = null; click('#qCopy'); await until(() => clip != null, 2000, 'salin rekap');
+    ok(clip.split('\r\n')[0] === 'Lantai\tKategori\tUraian\tJumlah\tSatuan' && clip.includes('Luas polyline/lingkaran layer 0\t' + String(+(RW * RH / 1e6).toFixed(3)).replace('.', ',')), 'rekap TSV untuk Excel', clip);
+    allowDxf = true; shared.length = 0; click('#qShare');
+    await until(() => shared.length === 1, 3000, 'share csv');
+    ok(/_rekap\.csv$/.test(shared[0].name) && (await shared[0].text()).includes('Lantai;Kategori;Uraian;Jumlah;Satuan'), 'bagikan rekap CSV', shared[0].name);
+    click('#qClose');
+    click('[data-tool=line]');
+    await w.__sketch.closeTab(tM);
+
     // ===== gambar ringan: objek di luar layar dilewati, cache lapisan gambar ikut berubah =====
     click('#tabAdd'); await w.__sketch.idle();
     const tP = w.__sketch.tab;
