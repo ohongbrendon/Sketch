@@ -669,6 +669,20 @@ async function run() {
     await w.__sketch.closeTab(tB);
     ok(w.__sketch.tab === tA && !w.__sketch.tabs.some((t) => t.id === tB) && w.localStorage.getItem('sketchdxf.doc.' + tB) === null, 'tutup tab: hilang dari daftar & penyimpanan');
 
+    // ===== bagikan DXF lewat menu share =====
+    const shared = [];
+    let allowDxf = true;
+    Object.defineProperty(w.navigator, 'canShare', { configurable: true, value: (o) => o.files.every((x) => allowDxf || /\.txt$/.test(x.name)) });
+    Object.defineProperty(w.navigator, 'share', { configurable: true, value: async (o) => { shared.push(o.files[0]); } });
+    w.prompt = () => 'kirim';
+    click('#exportBtn'); click('#exShare');
+    await until(() => shared.length === 1, 3000, 'share dxf');
+    ok(shared[0].name === 'kirim.dxf' && /SECTION/.test(await shared[0].text()), 'bagikan .dxf langsung', shared[0].name);
+    allowDxf = false; w.confirm = () => true;
+    click('#exportBtn'); click('#exShare');
+    await until(() => shared.length === 2, 3000, 'share txt');
+    ok(shared[1].name === 'kirim.dxf.txt' && /SECTION/.test(await shared[1].text()), '.dxf ditolak browser → dibagikan sebagai .dxf.txt', shared[1].name);
+
     // ===== gambar ringan: objek di luar layar dilewati, cache lapisan gambar ikut berubah =====
     click('#tabAdd'); await w.__sketch.idle();
     const tP = w.__sketch.tab;

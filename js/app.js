@@ -2250,12 +2250,17 @@
     const d = new Date(), z = (n) => String(n).padStart(2, '0');
     return `sketsa-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}`;
   }
-  function download(text, suffix) {
+  function askName(suffix) {
     const def = tabBase();
     let name = prompt('Nama file DXF:', def + suffix);
     if (name == null) return null;
     name = (name.trim() || def + suffix).replace(/[\\/:*?"<>|]/g, '_');
     if (!/\.dxf$/i.test(name)) name += '.dxf';
+    return name;
+  }
+  function download(text, suffix, fixedName) {
+    const name = fixedName || askName(suffix);
+    if (!name) return null;
     const blob = new Blob([text], { type: 'application/dxf' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = name;
@@ -2273,6 +2278,29 @@
     const n = download(DXF.write(doc, { embed: true }), '');
     if (n) toast('Tersimpan: ' + n);
   };
+  // bagikan lewat menu share Android (WA, Drive, email…). Chrome Android hanya mengizinkan jenis file tertentu
+  // (gambar, PDF, audio, video, teks) — .dxf biasanya ditolak; saat itu tawarkan .dxf.txt atau simpan ke Download.
+  async function shareDxf(text, suffix) {
+    const name = askName(suffix);
+    if (!name) return;
+    const tryShare = async (f) => {
+      if (!navigator.canShare || !navigator.share || !navigator.canShare({ files: [f] })) return 'no';
+      try { await navigator.share({ files: [f], title: f.name }); return 'ok'; }
+      catch (e) { return e && e.name === 'AbortError' ? 'cancel' : 'no'; }
+    };
+    let r = await tryShare(new File([text], name, { type: 'application/dxf' }));
+    if (r === 'no') r = await tryShare(new File([text], name, { type: 'text/plain' }));
+    if (r === 'ok') return toast('Dibagikan: ' + name);
+    if (r === 'cancel') return;
+    const txt = name + '.txt';
+    if (navigator.canShare && confirm(`Browser ini tidak mengizinkan berbagi file .dxf langsung.\n\nOK = bagikan sebagai "${txt}" (setelah diterima, ganti nama jadi .dxf)\nBatal = simpan ke folder Download`)) {
+      r = await tryShare(new File([text], txt, { type: 'text/plain' }));
+      if (r === 'ok') return toast('Dibagikan: ' + txt + ' — ganti nama jadi .dxf setelah diterima');
+      if (r === 'cancel') return;
+    }
+    if (download(text, suffix, name)) toast('Tersimpan di Download: ' + name);
+  }
+  $('#exShare').onclick = () => { closePanels(); shareDxf(DXF.write(doc, { embed: true }), ''); };
   $('#exArs').onclick = () => {
     const r = DXF.writeArs(doc);
     if (!r.rooms) return toast('Belum ada ruang di lantai ini — pakai alat Ruang dulu (ketuk di dalam dinding)');
