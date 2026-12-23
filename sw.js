@@ -3,12 +3,12 @@
 // untuk dipakai saat aplikasi dibuka berikutnya. Naikkan VERSION bila daftar FILES berubah.
 // install & pembaruan melewati cache HTTP browser (cache: reload / no-cache), supaya index.html dan
 // app.js selalu dari versi yang sama — kalau tercampur, tombol baru tampil tapi tidak berfungsi.
-const VERSION = 'sketsa-dxf-v7';
+const VERSION = 'sketsa-dxf-v8';
 // pustaka besar (pembaca DWG ±8 MB): cache terpisah, tidak dihapus saat VERSION naik
 const LIB_CACHE = 'sketsa-lib-0.9.16';
 const FILES = [
   './', './index.html', './manifest.webmanifest',
-  './js/geom.js', './js/dxf.js', './js/edit.js', './js/gridas.js', './js/arch.js', './js/space.js', './js/view3d.js',
+  './js/aci.js', './js/geom.js', './js/dxf.js', './js/edit.js', './js/gridas.js', './js/arch.js', './js/space.js', './js/view3d.js',
   './js/dxfread.js', './js/dwgread.js', './js/app.js',
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon.svg',
 ];

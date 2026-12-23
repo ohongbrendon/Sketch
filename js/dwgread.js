@@ -10,7 +10,16 @@
 
   function plain(s) { return root.DXFRead.plainText(s || ''); }
 
-  function ent(d, layerOf) {
+  // warna objek LibreDWG: colorIndex 0 = ByBlock, 256 = ByLayer, 1–255 = ACI; color = true color 0xRRGGBB
+  function ent(d) {
+    const e = shape(d);
+    if (e && d) {
+      if (d.color != null && isFinite(d.color)) e.tc = d.color & 0xffffff;
+      else if (d.colorIndex >= 0 && d.colorIndex < 256) e.col = d.colorIndex;
+    }
+    return e;
+  }
+  function shape(d) {
     const layer = d.layer || '0';
     let e = null;
     switch (d.type) {
@@ -80,8 +89,11 @@
     const model = { units: (db.header && db.header.INSUNITS) || null, layers: [], blocks: new Map(), ents: [], skipped: 0 };
     const T = db.tables || {};
     for (const l of (T.LAYER && T.LAYER.entries) || []) {
-      model.layers.push({ name: l.name || '0', color: Math.abs(l.colorIndex) || 7, visible: !l.off && !l.frozen && !(l.colorIndex < 0),
-                          ltype: String(l.lineType || 'CONTINUOUS').toUpperCase() });
+      const ci = Math.abs(l.colorIndex);
+      const L = { name: l.name || '0', color: ci >= 1 && ci <= 255 ? ci : 7, visible: !l.off && !l.frozen && !(l.colorIndex < 0),
+                  ltype: String(l.lineType || 'CONTINUOUS').toUpperCase() };
+      if (!(ci >= 1 && ci <= 255) && l.color != null && l.color !== 0xffffff) L.tc = l.color & 0xffffff;   // layer true color
+      model.layers.push(L);
     }
     const conv = (list) => {
       const out = [];

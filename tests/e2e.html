@@ -621,6 +621,29 @@ async function run() {
     ok(panelOpen(), 'nama tanpa ekstensi (Android): DXF dikenali dari isinya');
     click('#openClose');
     ok(doc().ents.length === n2 && !panelOpen(), 'tutup panel: tidak berubah');
+    // warna AutoCAD: objek ACI 30 (oranye) + layer ACI 140 (biru muda) tampil sesuai warna aslinya
+    const colored = ['0','SECTION','2','TABLES','0','TABLE','2','LAYER','0','LAYER','2','BIRU','70','0','62','140','0','ENDTAB','0','ENDSEC',
+      '0','SECTION','2','ENTITIES',
+      '0','LWPOLYLINE','8','BIRU','62','30','90','4','70','1','10','0','20','0','10','4000','20','0','10','4000','20','3000','10','0','20','3000',
+      '0','LWPOLYLINE','8','BIRU','90','4','70','1','10','1000','20','1000','10','3000','20','1000','10','3000','20','2000','10','1000','20','2000',
+      '0','ENDSEC','0','EOF'].join('\r\n');
+    await openFile('warna.dxf', colored, true);
+    d.getElementById('openUnit').value = '1';
+    click('#openReplace');
+    await until(() => !panelOpen(), 3000, 'ganti warna');
+    ok(doc().ents.some((x) => x.color === 30) && doc().layers.find((l) => l.name === 'BIRU').color === 140, 'warna objek & layer terbaca');
+    w.__sketch.drawNow();   // Chrome uji tidak menjalankan requestAnimationFrame
+    const cvs = d.getElementById('cv'), px = cvs.getContext('2d').getImageData(0, 0, cvs.width, cvs.height).data;
+    let orange = 0, sky = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      const R = px[i], G = px[i + 1], B = px[i + 2];
+      if (R > 200 && G > 100 && G < 150 && B < 50) orange++;
+      if (R < 50 && G > 160 && G < 215 && B > 220) sky++;
+    }
+    ok(orange > 50, 'garis ACI 30 tampil oranye (#ff7f00)', orange);
+    ok(sky > 50, 'garis ByLayer tampil warna layer ACI 140 (#00bfff)', sky);
+    w.__sketch.undo();
+    ok(doc().ents.length === n2, 'undo setelah buka warna', doc().ents.length);
     let dwgBuf = null;
     try { const rs = await fetch('out/sample.dwg'); if (rs.ok) dwgBuf = await rs.arrayBuffer(); } catch (_) {}
     if (dwgBuf) {

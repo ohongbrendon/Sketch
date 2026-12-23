@@ -132,8 +132,19 @@
     return e;
   }
 
-  // satu record entitas → bentuk mentah (null = dilewati)
+  // satu record entitas → bentuk mentah (null = dilewati), dengan warna: col = ACI (0 = ByBlock;
+  // tidak ada = ByLayer), tc = true color 0xRRGGBB (kode 420)
   function rawEnt(r, follow) {
+    const e = rawShape(r, follow);
+    if (e) {
+      const c = num(r, 62, 256);
+      if (c >= 0 && c < 256) e.col = c;
+      const tc = get(r, 420);
+      if (tc != null && isFinite(+tc)) e.tc = (+tc) & 0xffffff;
+    }
+    return e;
+  }
+  function rawShape(r, follow) {
     const layer = get(r, 8, '0');
     let e = null;
     switch (r.type) {
@@ -232,7 +243,10 @@
       if (sec === 'TABLES') {
         if (r.type === 'LAYER') {
           const col = num(r, 62, 7), fl = num(r, 70, 0);
-          model.layers.push({ name: get(r, 2, '0'), color: Math.abs(col) || 7, visible: col >= 0 && !(fl & 1), ltype: String(get(r, 6, 'CONTINUOUS')).toUpperCase() });
+          const L = { name: get(r, 2, '0'), color: Math.abs(col) || 7, visible: col >= 0 && !(fl & 1), ltype: String(get(r, 6, 'CONTINUOUS')).toUpperCase() };
+          const tc = get(r, 420);
+          if (tc != null && isFinite(+tc)) L.tc = (+tc) & 0xffffff;
+          model.layers.push(L);
         }
         continue;
       }
@@ -312,14 +326,21 @@
     }
     const out = [], layers = model.layers.map((l) => Object.assign({}, l)), known = new Set(layers.map((l) => l.name));
     let skipped = model.skipped, truncated = false;
+    const layerColor = (name) => { const L = layers.find((l) => l.name === name); return L ? (L.tc != null ? { tc: L.tc } : { color: L.color }) : { color: 7 }; };
+    let clr = null;   // warna objek yang sedang dikeluarkan: { color } / { tc } / null (ByLayer)
     const add = (e, layer) => {
       if (out.length >= MAX_ENTS) { truncated = true; return; }
       if (!known.has(layer)) { known.add(layer); layers.push({ name: layer, color: 7, visible: true, ltype: 'CONTINUOUS' }); }
-      e.layer = layer; out.push(e);
+      e.layer = layer;
+      if (clr) Object.assign(e, clr);
+      out.push(e);
     };
 
-    function emit(e, M, inh, depth) {
+    // inhC: warna untuk objek ByBlock di dalam blok (warna INSERT, atau warna layer INSERT bila INSERT ByLayer)
+    function emit(e, M, inh, depth, inhC) {
       const layer = e.layer === '0' && inh ? inh : e.layer;
+      clr = e.tc != null ? { tc: e.tc } : e.col > 0 ? { color: e.col } : e.col === 0 ? (inhC || { color: 7 }) : null;
+      const own = clr;
       const s = Math.sqrt(Math.abs(det(M))), flip = det(M) < 0;
       switch (e.t) {
         case 'LINE': add({ type: 'line', a: cp(ap(M, e.a)), b: cp(ap(M, e.b)) }, layer); break;
@@ -359,22 +380,22 @@
             const dx = col === 0 ? 0 : col === 1 ? 0 : -w, dy = y0 - gap * i;
             const loc = col === 1 ? { x: 0, y: dy + h / 2 } : { x: dx, y: dy };
             const pl = ap(R, loc);
-            emit({ t: 'TEXT', layer: e.layer, p: { x: e.p.x + pl.x, y: e.p.y + pl.y }, h, text: ln, rot: e.rot, mc: col === 1 }, M, inh, depth);
+            emit({ t: 'TEXT', layer: e.layer, p: { x: e.p.x + pl.x, y: e.p.y + pl.y }, h, text: ln, rot: e.rot, mc: col === 1, col: e.col, tc: e.tc }, M, inh, depth, inhC);
           });
           break;
         }
         case 'INSERT': {
-          const b = model.blocks.get(e.name);
-          for (const a of e.attribs || []) emit(a, M, layer, depth);
+          const b = model.blocks.get(e.name), kidC = own || layerColor(layer);
+          for (const a of e.attribs || []) emit(a, M, layer, depth, kidC);
           if (!b || depth > 8) { if (!b) skipped++; break; }
-          if (!e.p) { for (const x of b.ents) emit(x, M, layer, depth + 1); break; }   // DIMENSION: blok di WCS
+          if (!e.p) { for (const x of b.ents) emit(x, M, layer, depth + 1, kidC); break; }   // DIMENSION: blok di WCS
           const R = rotM(e.rot), S = [e.sx, 0, 0, e.sy, 0, 0], T0 = [1, 0, 0, 1, -b.base.x, -b.base.y];
           const cols = Math.min(e.cols, 100), rows = Math.min(e.rows, 100);
           for (let ri = 0; ri < rows; ri++) for (let ci = 0; ci < cols; ci++) {
             const off = ap(R, { x: ci * e.cs, y: ri * e.rs });
             const T = [1, 0, 0, 1, e.p.x + off.x, e.p.y + off.y];
             const MM = mul(M, mul(T, mul(R, mul(S, T0))));
-            for (const x of b.ents) emit(x, MM, layer, depth + 1);
+            for (const x of b.ents) emit(x, MM, layer, depth + 1, kidC);
           }
           break;
         }

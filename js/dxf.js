@@ -57,7 +57,9 @@
     const seen = new Map();
     seen.set('0', { color: 7, visible: true });
     for (const l of doc.layers) {
-      seen.set(layerName(l.name), { color: l.color || 7, visible: l.visible !== false, ltype: LTYPES[l.ltype] ? l.ltype : 'CONTINUOUS' });
+      // R12 tidak punya true color: tulis ACI terdekat
+      const color = l.tc != null && root.ACI ? root.ACI.nearest(l.tc) : l.color || 7;
+      seen.set(layerName(l.name), { color, visible: l.visible !== false, ltype: LTYPES[l.ltype] ? l.ltype : 'CONTINUOUS' });
     }
     for (const e of doc.ents) if (!seen.has(layerName(e.layer))) seen.set(layerName(e.layer), { color: 7, visible: true });
     g(0, 'TABLE'); g(2, 'LAYER'); g(70, seen.size);
@@ -84,9 +86,13 @@
     const ocsPt = (c, p) => { const w = W(c, p); return { x: S.dot(w, c.O.ax), y: S.dot(w, c.O.ay), z: S.dot(w, c.O.az) }; };
     const ext = (c) => { if (c.elev) { g(210, num(c.B.n.x)); g(220, num(c.B.n.y)); g(230, num(c.B.n.z)); } };
     const th = (v) => { if (v > 0) g(39, num(v)); };
+    // warna objek (bila bukan ByLayer): kode 62 setelah layer
+    let curCol = 0;
+    const L8 = (ln) => { g(8, ln); if (curCol) g(62, curCol); };
+    const colOf = (e) => (e.tc != null && root.ACI ? root.ACI.nearest(e.tc) : e.color > 0 && e.color < 256 ? e.color : 0);
 
     const line = (ln, a, b, c, thick) => {
-      g(0, 'LINE'); g(8, ln); th(thick);
+      g(0, 'LINE'); L8(ln); th(thick);
       if (c.elev) {
         const A = W(c, a), B2 = W(c, b);
         g(10, num(A.x)); g(20, num(A.y)); g(30, num(A.z)); g(11, num(B2.x)); g(21, num(B2.y)); g(31, num(B2.z));
@@ -95,15 +101,15 @@
       }
     };
     const poly = (ln, pts, closed, c, thick) => {
-      g(0, 'POLYLINE'); g(8, ln); g(66, 1); th(thick);
+      g(0, 'POLYLINE'); L8(ln); g(66, 1); th(thick);
       if (c.elev) {
         g(10, 0); g(20, 0); g(30, 0); g(70, (closed ? 1 : 0) | 8);
-        for (const p of pts) { const w = W(c, p); g(0, 'VERTEX'); g(8, ln); g(10, num(w.x)); g(20, num(w.y)); g(30, num(w.z)); g(70, 32); }
+        for (const p of pts) { const w = W(c, p); g(0, 'VERTEX'); L8(ln); g(10, num(w.x)); g(20, num(w.y)); g(30, num(w.z)); g(70, 32); }
       } else {
         g(10, 0); g(20, 0); g(30, num(c.z)); g(70, closed ? 1 : 0);
-        for (const p of pts) { g(0, 'VERTEX'); g(8, ln); g(10, num(p.x)); g(20, num(p.y)); g(30, num(c.z)); }
+        for (const p of pts) { g(0, 'VERTEX'); L8(ln); g(10, num(p.x)); g(20, num(p.y)); g(30, num(c.z)); }
       }
-      g(0, 'SEQEND'); g(8, ln);
+      g(0, 'SEQEND'); L8(ln);
     };
     // titik datar (lingkaran/busur/teks): lantai → (x,y,z); tampak → koordinat OCS
     const flat = (c, p, cx, cy, cz) => {
@@ -112,13 +118,13 @@
     };
     const ang = (c, a) => c.elev ? a + c.th0 : a;
     const text = (ln, p, h, str, rot, mc, c) => {
-      g(0, 'TEXT'); g(8, ln); flat(c, p, 10, 20, 30);
+      g(0, 'TEXT'); L8(ln); flat(c, p, 10, 20, 30);
       g(40, num(h)); g(1, escapeText(str)); g(50, num(ang(c, rot || 0))); g(7, 'STANDARD');
       if (mc) { g(72, 1); flat(c, p, 11, 21, 31); g(73, 2); }
       ext(c);
     };
     const dimText = (ln, t, c) => {
-      g(0, 'TEXT'); g(8, ln); flat(c, t.p, 10, 20, 30);
+      g(0, 'TEXT'); L8(ln); flat(c, t.p, 10, 20, 30);
       g(40, num(t.h)); g(1, escapeText(t.value)); g(50, num(ang(c, t.rot))); g(7, 'STANDARD');
       g(72, 1); flat(c, t.p, 11, 21, 31);
       ext(c);
@@ -134,6 +140,7 @@
         const byId = new Map(ws.map((w) => [w.id, w]));
         for (const f of root.Arch.wallFaces(ws)) {
           const w = byId.get(f.wallId);
+          curCol = w ? colOf(w) : 0;
           line(layerName(w ? w.layer : '0'), f.a, f.b, ctxOf(w || ws[0]), w ? height(w) : 0);
         }
       }
@@ -141,12 +148,13 @@
     for (const e of doc.ents) {
       const ln = layerName(e.layer);
       const c = ctxOf(e);
+      curCol = colOf(e);
       switch (e.type) {
         case 'col': {
           if (c.elev) break;
           const k = root.Geom.colCorners(e), hz = height(e);
           poly(ln, k, true, c, hz);
-          g(0, 'SOLID'); g(8, ln); th(hz);
+          g(0, 'SOLID'); L8(ln); th(hz);
           [[10, 20, 30, k[0]], [11, 21, 31, k[1]], [12, 22, 32, k[3]], [13, 23, 33, k[2]]].forEach(([cx, cy, cz, p]) => { g(cx, num(p.x)); g(cy, num(p.y)); g(cz, num(c.z)); });
           break;
         }
@@ -160,10 +168,10 @@
         case 'line': line(ln, e.a, e.b, c); break;
         case 'pline': poly(ln, e.pts, e.closed, c); break;
         case 'circle':
-          g(0, 'CIRCLE'); g(8, ln); flat(c, e.c, 10, 20, 30); g(40, num(e.r)); ext(c);
+          g(0, 'CIRCLE'); L8(ln); flat(c, e.c, 10, 20, 30); g(40, num(e.r)); ext(c);
           break;
         case 'arc':
-          g(0, 'ARC'); g(8, ln); flat(c, e.c, 10, 20, 30); g(40, num(e.r));
+          g(0, 'ARC'); L8(ln); flat(c, e.c, 10, 20, 30); g(40, num(e.r));
           g(50, num(ang(c, e.a0))); g(51, num(ang(c, e.a1))); ext(c);
           break;
         case 'text':

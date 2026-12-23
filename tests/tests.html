@@ -8,6 +8,7 @@
 <pre id="dxf3d"></pre>
 <pre id="str3d"></pre>
 <pre id="ars3d"></pre>
+<script src="../js/aci.js"></script>
 <script src="../js/geom.js"></script>
 <script src="../js/dxf.js"></script>
 <script src="../js/edit.js"></script>
@@ -619,6 +620,50 @@ test('DXFRead: DXF tulisan tangan (unit m, blok bersarang, mirror)', () => {
   ok(mt.length === 2 && mt[0].text === 'Baris 1' && mt[1].p.y < mt[0].p.y, JSON.stringify(mt));
   ok(!b.ents.some((e) => e.type === 'line' && e.a.x === 0 && e.b.y === 1000), 'paper space dilewati');
 });
+test('ACI: palet persis AutoCAD', () => {
+  const want = { 1: '#ff0000', 5: '#0000ff', 7: '#ffffff', 8: '#808080', 9: '#c0c0c0', 10: '#ff0000', 11: '#ff7f7f', 12: '#cc0000',
+    13: '#cc6666', 15: '#994c4c', 19: '#4c2626', 21: '#ff9f7f', 22: '#cc3300', 30: '#ff7f00', 40: '#ffbf00', 50: '#ffff00',
+    130: '#00ffff', 140: '#00bfff', 150: '#007fff', 170: '#0000ff', 210: '#ff00ff', 250: '#333333', 254: '#bebebe', 255: '#ffffff' };
+  for (const k in want) ok(ACI.hex(+k) === want[k], k + ' → ' + ACI.hex(+k) + ' ≠ ' + want[k]);
+  ok(ACI.nearest(0xff0000) === 1 && ACI.nearest(0x00bfff) === 140, 'nearest');
+  ok(ACI.of({ tc: 0x123456 }, { color: 1 }) === '#123456' && ACI.of({ color: 30 }, { color: 1 }) === '#ff7f00' && ACI.of({}, { color: 3 }) === '#00ff00', 'of');
+});
+const colorDxf = ['0','SECTION','2','TABLES','0','TABLE','2','LAYER',
+  '0','LAYER','2','L1','70','0','62','3','0','LAYER','2','LT','70','0','62','7','420','1193046','0','ENDTAB','0','ENDSEC',
+  '0','SECTION','2','BLOCKS','0','BLOCK','8','0','2','B','10','0','20','0',
+  '0','LINE','8','0','62','0','10','0','20','0','11','1','21','0',
+  '0','LINE','8','0','10','0','20','1','11','1','21','1',
+  '0','LINE','8','L1','62','5','10','0','20','2','11','1','21','2','0','ENDBLK','0','ENDSEC',
+  '0','SECTION','2','ENTITIES',
+  '0','LINE','8','L1','62','30','10','0','20','0','11','100','21','0',
+  '0','LINE','8','L1','420','16711935','10','0','20','5','11','100','21','5',
+  '0','LINE','8','L1','10','0','20','9','11','100','21','9',
+  '0','INSERT','8','L1','62','6','2','B','10','500','20','0',
+  '0','INSERT','8','L1','2','B','10','800','20','0',
+  '0','ENDSEC','0','EOF'].join('\n');
+test('DXFRead: warna objek (ACI, true color, ByLayer, ByBlock)', () => {
+  const b = DXFRead.build(DXFRead.parse(colorDxf), 1);
+  const at = (x, y) => b.ents.find((e) => e.type === 'line' && Math.abs(e.a.x - x) < 1e-6 && Math.abs(e.a.y - y) < 1e-6);
+  ok(at(0, 0).color === 30 && at(0, 0).tc == null, 'ACI 30');
+  ok(at(0, 5).tc === 0xff00ff, 'true color');
+  ok(at(0, 9).color == null && at(0, 9).tc == null, 'ByLayer');
+  ok(at(500, 0).color === 6, 'ByBlock ← warna INSERT');
+  ok(at(800, 0).color === 3, 'ByBlock, INSERT ByLayer ← warna layer INSERT');
+  ok(at(500, 1).color == null && at(500, 1).layer === 'L1', 'layer 0 ByLayer ← layer INSERT');
+  ok(at(500, 2).color === 5, 'warna sendiri di blok');
+  ok(b.layers.find((l) => l.name === 'LT').tc === 1193046, 'layer true color');
+});
+test('DXF.write: warna objek ikut (62), true color → ACI terdekat', () => {
+  const doc = { layers: [{ name: '0', color: 7, visible: true }, { name: 'T', color: 7, tc: 0x00bfff, visible: true }], ents: [
+    { id: 1, layer: '0', type: 'line', a: P(0, 0), b: P(1, 0), color: 30 },
+    { id: 2, layer: '0', type: 'circle', c: P(0, 0), r: 5, tc: 0xff0000 },
+    { id: 3, layer: '0', type: 'line', a: P(0, 1), b: P(1, 1) }] };
+  const b = DXFRead.build(DXFRead.parse(DXF.write(doc)), 1);
+  ok(b.ents.find((e) => e.type === 'line' && e.a.y === 0).color === 30, 'ACI ditulis');
+  ok(b.ents.find((e) => e.type === 'circle').color === 1, 'true color → 1');
+  ok(b.ents.find((e) => e.type === 'line' && e.a.y === 1).color == null, 'ByLayer tetap');
+  ok(b.layers.find((l) => l.name === 'T').color === 140, 'layer true color → ACI 140');
+});
 test('DXFRead: tanpa INSUNITS, bentang kecil → meter', () => {
   const s = dx(0,'SECTION',2,'ENTITIES',0,'LINE',8,'0',10,0,20,0,11,12,21,0,0,'ENDSEC',0,'EOF');
   const b = DXFRead.build(DXFRead.parse(s)); eq(b.scale, 1000); eq(b.ents[0].b.x, 12000);
@@ -673,6 +718,22 @@ test('DWGRead.fromDb: database LibreDWG → entitas sama dengan DXF', () => {
   const a = byType(b.ents, 'arc')[0]; ok(a.layer === 'BLKL', 'layer 0 ikut INSERT'); eq(a.c.x, 100000, 1e-6); eq(a.a0, 90, 1e-6); eq(a.a1, 180, 1e-6);
   const l = byType(b.ents, 'line').find((x) => x.layer === 'BLKL'); eq(Math.min(l.a.x, l.b.x), 99000, 1e-6);
   eq(b.skipped, 1);
+});
+test('DWGRead.fromDb: warna objek & layer', () => {
+  const db = { header: { INSUNITS: 4 }, tables: {
+      LAYER: { entries: [{ name: 'A', colorIndex: 3 }, { name: 'T', colorIndex: 256, color: 0x00bfff }] },
+      BLOCK_RECORD: { entries: [{ name: 'B', basePoint: { x: 0, y: 0 }, entities: [
+        { type: 'LINE', layer: '0', colorIndex: 0, startPoint: { x: 0, y: 0 }, endPoint: { x: 1, y: 0 } }] }] } },
+    entities: [
+      { type: 'LINE', layer: 'A', colorIndex: 30, startPoint: { x: 0, y: 0 }, endPoint: { x: 100, y: 0 } },
+      { type: 'LINE', layer: 'A', colorIndex: 256, color: 0xff00ff, startPoint: { x: 0, y: 5 }, endPoint: { x: 100, y: 5 } },
+      { type: 'LINE', layer: 'A', colorIndex: 256, startPoint: { x: 0, y: 9 }, endPoint: { x: 100, y: 9 } },
+      { type: 'INSERT', layer: 'A', colorIndex: 6, name: 'B', insertionPoint: { x: 500, y: 0 }, xScale: 1, yScale: 1, rotation: 0, attribs: [] }] };
+  const b = DXFRead.build(DWGRead.fromDb(db), 1);
+  const at = (x, y) => b.ents.find((e) => e.type === 'line' && Math.abs(e.a.x - x) < 1e-6 && Math.abs(e.a.y - y) < 1e-6);
+  ok(at(0, 0).color === 30, 'ACI'); ok(at(0, 5).tc === 0xff00ff, 'true color'); ok(at(0, 9).color == null && at(0, 9).tc == null, 'ByLayer');
+  ok(at(500, 0).color === 6, 'ByBlock ← INSERT');
+  const T = b.layers.find((l) => l.name === 'T'); ok(T.tc === 0x00bfff && T.color === 7, 'layer true color');
 });
 
 const failed = results.filter(r => r.startsWith('FAIL')).length;

@@ -10,8 +10,9 @@
   const SNAP_PX = 14;          // toleransi snap di layar
   const HIT_PX = 14;           // toleransi pilih
   const MIN_PX = 3;            // objek lebih kecil dari ini dibuang
-  const ACI = { 1: '#ff3b30', 2: '#ffd60a', 3: '#30d158', 4: '#40e0ff', 5: '#4f7bff',
-                6: '#ff4fd8', 7: '#ffffff', 8: '#8e8e93', 9: '#c7c7cc' };
+  // warna: palet AutoCAD lengkap dari js/aci.js (ACI.hex / ACI.of); pilihan cepat di daftar layer
+  const PICK = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 30, 40, 50, 92, 130, 140, 150, 170, 210, 250, 252, 254];
+  const layerHex = (L) => ACI.of(null, L);
   const HINTS = {
     line: 'Tarik pena untuk garis lurus, atau ketuk titik awal lalu ketik panjang di kotak bawah.',
     pline: 'Ketuk titik demi titik (atau ketik panjang). Ketuk titik terakhir lagi / Selesai untuk berhenti, ketuk titik awal untuk menutup.',
@@ -1116,7 +1117,7 @@
   }
 
   // ---------- 3D ----------
-  const scene = () => scene3d || (scene3d = View3D.scene(doc, hiddenSet(), (ln) => ACI[layerOf(ln).color] || '#ffffff'));
+  const scene = () => scene3d || (scene3d = View3D.scene(doc, hiddenSet(), (ln) => layerHex(layerOf(ln))));
   function set3d(on) {
     if (on === mode3d) return;
     cancelDraft(true); clearSel(); closePanels(); chain = null; hover = null;
@@ -1162,13 +1163,13 @@
     const fade = (e) => { ctx.globalAlpha = draft && draft.type === 'erase' && draft.hits.has(e.id) ? 0.25 : 1; };
     const vis = visibleEnts();
     drawRefs();
-    for (const e of vis) if (e.type === 'room') { fade(e); drawRoom(e, ACI[layerOf(e.layer).color] || '#fff'); }
+    for (const e of vis) if (e.type === 'room') { fade(e); drawRoom(e, ACI.of(e, layerOf(e.layer))); }
     drawWalls(vis.filter((e) => e.type === 'wall'), fade);
     ctx.globalAlpha = 1;
     for (const e of vis) {
       if (e.type === 'room' || e.type === 'wall') continue;
       const L = layerOf(e.layer);
-      const col = ACI[L.color] || '#fff';
+      const col = ACI.of(e, L);
       fade(e);
       if (e.type === 'text') drawText(e, col);
       else if (e.type === 'dim') drawDim(e, col);
@@ -1207,7 +1208,7 @@
         if (e.ref === 'level' || e.ref === 'axis') {
           ctx.globalAlpha = 0.55;
           ctx.setLineDash(e.ref === 'axis' ? [12, 4, 2, 4] : [6, 4]);
-          strokeEnt(e, e.ref === 'axis' ? ACI[1] : '#9aa3ad', 1);
+          strokeEnt(e, e.ref === 'axis' ? ACI.hex(1) : '#9aa3ad', 1);
           ctx.setLineDash([]);
           ctx.globalAlpha = 0.9; ctx.fillStyle = e.ref === 'axis' ? '#ff8a80' : '#c7c7cc';
           if (e.ref === 'level') {
@@ -1308,7 +1309,7 @@
     if (!walls.length) return;
     for (const w of walls) {
       fade(w);
-      const col = ACI[layerOf(w.layer).color] || '#fff';
+      const col = ACI.of(w, layerOf(w.layer));
       ctx.save(); ctx.globalAlpha *= 0.16; ctx.strokeStyle = col; ctx.lineWidth = Math.max(1, w.t * view.s);
       ctx.lineJoin = 'miter'; ctx.lineCap = 'butt'; pathEnt(w); ctx.stroke(); ctx.restore();
     }
@@ -1319,7 +1320,7 @@
     for (const f of faces) {
       const w = byId.get(f.wallId); if (!w) continue;
       fade(w);
-      ctx.strokeStyle = ACI[layerOf(w.layer).color] || '#fff';
+      ctx.strokeStyle = ACI.of(w, layerOf(w.layer));
       const a = toScreen(f.a), b = toScreen(f.b);
       ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
     }
@@ -1363,14 +1364,14 @@
   }
 
   function drawDraft() {
-    const col = ACI[layerOf(doc.cur).color] || '#fff';
+    const col = layerHex(layerOf(doc.cur));
     const d = draft;
     let tip = null;
     const dashed = (a, b, c = '#888', w = 1) => { ctx.setLineDash([6, 4]); strokeEnt({ type: 'line', a, b }, c, w); ctx.setLineDash([]); };
     if (!d) {
       if (tool === 'col' && hover && hover.pt) {
         ctx.setLineDash([5, 4]);
-        strokeEnt({ type: 'col', c: hover.pt, bx: settings.colBx, by: settings.colBy, rot: 0 }, ACI[4], 1.4);
+        strokeEnt({ type: 'col', c: hover.pt, bx: settings.colBx, by: settings.colBy, rot: 0 }, ACI.hex(4), 1.4);
         ctx.setLineDash([]);
       }
       if (tool === 'line' && chain) {
@@ -1604,7 +1605,7 @@
     document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === tool));
     document.querySelectorAll('[data-tg]').forEach((b) => b.classList.toggle('on', !!settings[b.dataset.tg]));
     const L = layerOf(doc.cur);
-    $('#layerBtn .sw').style.background = ACI[L.color];
+    $('#layerBtn .sw').style.background = layerHex(L);
     $('#hint').textContent = currentHint();
 
     const busy = draft && (draft.type === 'xform' || draft.type === 'offset');
@@ -1804,7 +1805,7 @@
       const row = document.createElement('div');
       row.className = 'row click' + (L.name === curLayer ? ' cur' : '');
       row.innerHTML = `<span class="radio">${L.name === curLayer ? '●' : '○'}</span>
-        <span class="sw" style="background:${ACI[L.color]}"></span><span class="name">${escapeHtml(L.name)}</span>`;
+        <span class="sw" style="background:${layerHex(L)}"></span><span class="name">${escapeHtml(L.name)}</span>`;
       row.onclick = () => {
         closePanels();
         const ids = new Set(ents.map((e) => e.id));
@@ -1967,7 +1968,7 @@
       row.className = 'row click' + (L.name === doc.cur ? ' cur' : '');
       const count = doc.ents.filter((e) => e.layer === L.name).length;
       row.innerHTML = `<span class="radio">${L.name === doc.cur ? '●' : '○'}</span>
-        <span class="sw" style="background:${ACI[L.color]}"></span>
+        <span class="sw" style="background:${layerHex(L)}"></span>
         <span class="name">${escapeHtml(L.name)} <small style="color:var(--mut)">(${count})</small></span>
         <button data-a="lt" title="Jenis garis">${LT_ICON[L.ltype || 'CONTINUOUS']}</button>
         <button data-a="vis">${L.visible ? '👁' : '—'}</button>
@@ -2011,11 +2012,13 @@
     const ex = row.nextElementSibling;
     if (ex && ex.classList.contains('pal')) { ex.remove(); return; }
     const pal = document.createElement('div'); pal.className = 'pal';
-    Object.keys(ACI).forEach((k) => {
+    const Lc = doc.layers[idx], list = PICK.slice();
+    if (Lc.tc == null && !list.includes(Lc.color)) list.unshift(Lc.color);   // warna dari file tetap terlihat
+    list.forEach((k) => {
       const s = document.createElement('span');
-      s.className = 'sw' + (+k === doc.layers[idx].color ? ' on' : '');
-      s.style.background = ACI[k]; s.title = 'Warna ' + k;
-      s.onclick = () => { commit(() => { doc.layers[idx].color = +k; }); buildLayers(); };
+      s.className = 'sw' + (Lc.tc == null && k === Lc.color ? ' on' : '');
+      s.style.background = ACI.hex(k); s.title = 'Warna ' + k;
+      s.onclick = () => { commit(() => { doc.layers[idx].color = k; delete doc.layers[idx].tc; }); buildLayers(); };
       pal.appendChild(s);
     });
     row.after(pal);
@@ -2161,6 +2164,7 @@
     for (const l of list) {
       if (doc.layers.some((x) => x.name === l.name)) continue;
       const L = { name: l.name, color: l.color || 7, visible: l.visible !== false };
+      if (l.tc != null) L.tc = l.tc;
       const lt = fileLtype(l.ltype || '');
       if (lt !== 'CONTINUOUS') L.ltype = lt;
       doc.layers.push(L);
@@ -2271,5 +2275,5 @@
       afterDocSwap(); fitAll();
     }).catch(() => { bootIdb = false; toast('Gagal memuat gambar besar'); });
   }
-  window.__sketch = { get doc() { return doc; }, get view() { return view; }, get sel() { return [...selIds]; }, setPhotoFile, setPlane, undo, flushSave, scene3d: () => scene() }; // untuk tes
+  window.__sketch = { get doc() { return doc; }, get view() { return view; }, get sel() { return [...selIds]; }, setPhotoFile, setPlane, undo, flushSave, scene3d: () => scene(), drawNow: () => { cancelAnimationFrame(raf); draw(); } }; // untuk tes
 })();
