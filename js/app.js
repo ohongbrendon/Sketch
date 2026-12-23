@@ -40,7 +40,21 @@
 
   // ---------- state ----------
   const newDoc = () => Space.migrate({ layers: [{ name: '0', color: 7, visible: true }], cur: '0', gridMm: 1000, dimUnits: 'mm', ents: [] });
-  let doc = loadJSON(KEY_DOC) || newDoc();
+  // ---------- tab file ----------
+  // Indeks tab di localStorage (sketchdxf.tabs). Tab 't1' memakai kunci lama (sketchdxf.doc, IndexedDB 'doc'/'bg')
+  // supaya gambar dari versi sebelum ada tab otomatis menjadi tab pertama.
+  const KEY_TABS = 'sketchdxf.tabs';
+  const dkey = (id) => (id === 't1' ? KEY_DOC : KEY_DOC + '.' + id);
+  const ikey = (id) => (id === 't1' ? 'doc' : 'doc.' + id);
+  const bkey = (id) => (id === 't1' ? 'bg' : 'bg.' + id);
+  const tabIdx = (() => {
+    const t = loadJSON(KEY_TABS);
+    if (t && Array.isArray(t.list) && t.list.length && t.list.some((x) => x.id === t.active)) return t;
+    return { active: 't1', seq: 2, list: [{ id: 't1', name: stamp() }] };
+  })();
+  const tabs = new Map(tabIdx.list.map((x) => [x.id, { id: x.id, name: x.name }]));   // keadaan tab tidak aktif
+  let curTab = tabIdx.active;
+  let doc = loadJSON(dkey(curTab)) || newDoc();
   // gambar besar (mis. DWG yang dibuka) disimpan di IndexedDB; localStorage hanya berisi penanda {idb:true}
   let bootIdb = !!(doc && doc.idb), docInIdb = bootIdb, idbSaveT = null;
   if (bootIdb) doc = newDoc();
@@ -78,8 +92,8 @@
     const s = JSON.stringify(doc);
     if (s.length < BIG_DOC) {
       try {
-        localStorage.setItem(KEY_DOC, s);
-        if (docInIdb) { docInIdb = false; clearTimeout(idbSaveT); idb.del('doc').catch(() => {}); }
+        localStorage.setItem(dkey(curTab), s);
+        if (docInIdb) { docInIdb = false; clearTimeout(idbSaveT); idb.del(ikey(curTab)).catch(() => {}); }
         return;
       } catch (_) { /* penuh → IndexedDB */ }
     }
@@ -94,11 +108,12 @@
   function flushSave() {
     if (!docInIdb || idbSaveT == null) return idbWrite;   // tidak ada yang tertunda: tunggu tulis yang berjalan
     clearTimeout(idbSaveT); idbSaveT = null;
-    const s = JSON.stringify(doc);
-    idbWrite = idbWrite.then(() => idb.set('doc', s, 60000))
+    const s = JSON.stringify(doc), id = curTab;
+    idbWrite = idbWrite.then(() => idb.set(ikey(id), s, 60000))
       // baca kecil sesudahnya baru berjalan setelah transaksi tulis benar-benar tersimpan (urutan transaksi IndexedDB)
-      .then(() => idb.op('readonly', (st) => st.count('doc'), 60000)).then(() => {
-      if (docInIdb) { try { localStorage.setItem(KEY_DOC, '{"idb":true}'); } catch (_) {} }
+      .then(() => idb.op('readonly', (st) => st.count(ikey(id)), 60000)).then(() => {
+      const still = id === curTab ? docInIdb : !!(tabs.get(id) && tabs.get(id).docInIdb);
+      if (still) { try { localStorage.setItem(dkey(id), '{"idb":true}'); } catch (_) {} }
     }).catch(() => toast('Gagal menyimpan otomatis'));
     return idbWrite;
   }
@@ -1075,7 +1090,7 @@
       c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
       const data = c.toDataURL('image/jpeg', 0.85);
       bgImg = await loadImage(data);
-      try { await idb.set('bg', data); } catch (_) { toast('Foto tidak bisa disimpan permanen di browser ini'); }
+      try { await idb.set(bkey(curTab), data); } catch (_) { toast('Foto tidak bisa disimpan permanen di browser ini'); }
       const wMm = (W * 0.8) / view.s, hMm = wMm * c.height / c.width;
       const ctr = toWorld(W / 2, H / 2);
       commit(() => { doc.bg = { x: ctr.x - wMm / 2, y: ctr.y - hMm / 2, w: wMm, h: hMm, rot: 0, opacity: 0.6, visible: true }; });
@@ -1087,7 +1102,8 @@
   }
   async function restorePhoto() {
     if (!doc.bg) return;
-    try { const data = await idb.get('bg'); if (data) { bgImg = await loadImage(data); render(); } } catch (_) {}
+    const id = curTab;
+    try { const data = await idb.get(bkey(id)); if (data && id === curTab) { bgImg = await loadImage(data); render(); } } catch (_) {}
   }
   function bgCalTap(raw) {
     if (!draft || draft.type !== 'bgcal') { draft = { type: 'bgcal', pts: [raw] }; refreshUI(); render(); return; }
@@ -2084,7 +2100,7 @@
     if (!doc.bg || !confirm('Hapus foto latar?')) return;
     commit(() => { delete doc.bg; });
     bgImg = null;
-    try { await idb.del('bg'); } catch (_) {}
+    try { await idb.del(bkey(curTab)); } catch (_) {}
     refreshPhotoPanel();
   };
 
@@ -2101,13 +2117,7 @@
     if (!(v > 0)) return toast('Tinggi tidak valid');
     settings.dimH = v; saveSettings(); render();
   };
-  $('#newBtn').onclick = () => {
-    if (!confirm('Mulai gambar baru? Gambar sekarang bisa dikembalikan dengan Undo.')) return;
-    const keep = doc.gridMm;
-    commit(() => { doc = Object.assign(newDoc(), { gridMm: keep }); });
-    for (const k of Object.keys(views)) delete views[k];
-    clearSel(); lastId = null; chain = null; closePanels(); fitAll();
-  };
+  $('#newBtn').onclick = () => { closePanels(); newTab(); };
 
   // ---------- ekspor ----------
   function stamp() {
@@ -2115,7 +2125,7 @@
     return `sketsa-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}`;
   }
   function download(text, suffix) {
-    const def = stamp();
+    const def = tabBase();
     let name = prompt('Nama file DXF:', def + suffix);
     if (name == null) return null;
     name = (name.trim() || def + suffix).replace(/[\\/:*?"<>|]/g, '_');
@@ -2204,7 +2214,7 @@
         if (!built.ents.length) { toast('Tidak ada objek yang bisa dibaca di ' + file.name); return openDone('empty'); }
       }
       pending = { name: file.name, emb, model, built };
-      if (!doc.ents.length) { applyOpen('replace'); return openDone('replaced'); }
+      if (!doc.ents.length) { renameTab(curTab, P_name(file.name)); applyOpen('replace'); return; }
       $('#openName').textContent = file.name;
       $('#openWhere').textContent = curPlane() ? curPlane().name : 'lantai aktif';
       $('#openUnitRow').classList.toggle('hidden', !!emb);
@@ -2226,9 +2236,14 @@
       openDone('error');
     }
   };
-  function applyOpen(mode) {
+  async function applyOpen(mode) {
     const P = pending; pending = null; closePanels();
     if (!P) return;
+    if (mode === 'tab') {   // buka di tab baru: riwayat undo tab itu mulai kosong
+      await newTab(P_name(P.name), true);
+      pending = P; applyOpen('replace'); undoStack.length = 0; refreshUI();
+      return;
+    }
     let n = 0;
     const plain = (x) => JSON.parse(JSON.stringify(x));
     commit(() => {
@@ -2257,16 +2272,122 @@
     toast(`${P.name}: ${n} objek ${mode === 'replace' ? 'dibuka' : 'disisipkan'}`);
     openDone(mode);
   }
-  $('#openReplace').onclick = () => applyOpen('replace');
+  $('#openTab').onclick = () => applyOpen('tab');
   $('#openInsert').onclick = () => applyOpen('insert');
 
+  // ---------- tab file: buat, pindah, tutup, ganti nama ----------
+  const P_name = (n) => String(n || '').trim() || stamp();
+  const tabBase = () => (tabs.get(curTab) ? tabs.get(curTab).name : stamp()).replace(/\.(dxf|dwg)$/i, '');
+  function saveTabs() {
+    tabIdx.active = curTab;
+    tabIdx.list = [...tabs.values()].map((t) => ({ id: t.id, name: t.name }));
+    try { localStorage.setItem(KEY_TABS, JSON.stringify(tabIdx)); } catch (_) {}
+  }
+  function renameTab(id, name) { const t = tabs.get(id); if (!t || !name) return; t.name = name; saveTabs(); buildTabs(); }
+  // simpan keadaan tab aktif ke objek tabnya
+  function stashTab() {
+    const t = tabs.get(curTab); if (!t) return;
+    Object.assign(t, { doc, undo: undoStack, redo: redoStack, view: Object.assign({}, view), views: Object.assign({}, views),
+                       nextId, bgImg, docInIdb });
+  }
+  async function loadTabDoc(t) {
+    let d = loadJSON(dkey(t.id));
+    t.docInIdb = false;
+    if (d && d.idb) {
+      toast('Memuat gambar…');
+      try { const str = await idb.get(ikey(t.id), 60000); d = str && JSON.parse(str); t.docInIdb = !!d; }
+      catch (_) { d = null; toast('Gagal memuat gambar besar'); }
+    }
+    if (!d || !d.layers || !d.ents) d = newDoc();
+    if (!d.dimUnits) d.dimUnits = 'mm';
+    t.doc = Space.migrate(d) || d;
+  }
+  let tabBusy = Promise.resolve();
+  // pindah tab (berurutan: ketukan cepat beruntun tidak saling tumpang)
+  function switchTab(id) { tabBusy = tabBusy.then(() => doSwitch(id)).catch(() => {}); return tabBusy; }
+  async function doSwitch(id) {
+    if (id === curTab || !tabs.has(id)) return;
+    if (draft) cancelDraft();
+    if (mode3d) set3d(false);
+    clearSel(); closePanels(); lastId = null; chain = null; bgMode = null;
+    await flushSave();
+    stashTab();
+    const t = tabs.get(id);
+    if (!t.doc) await loadTabDoc(t);
+    curTab = id;
+    doc = t.doc; undoStack = t.undo || []; redoStack = t.redo || [];
+    docInIdb = !!t.docInIdb; idbSaveT = null; bootIdb = false;
+    for (const k of Object.keys(views)) delete views[k];
+    Object.assign(views, t.views || {});
+    nextId = t.nextId || doc.ents.reduce((m, e) => Math.max(m, e.id || 0), 0) + 1;
+    bgImg = t.bgImg || null;
+    t.doc = null; t.undo = t.redo = null; t.bgImg = null;   // keadaan kini di variabel aktif
+    refsCache = null; scene3d = null;
+    saveTabs();
+    if (t.view) Object.assign(view, t.view); else fitAll();
+    if (doc.bg && !bgImg) restorePhoto();
+    refreshUI(); buildTabs(); render();
+  }
+  async function newTab(name, quiet) {
+    let n = Math.max(tabIdx.seq || 2, 2);
+    while (tabs.has('t' + n)) n++;
+    const id = 't' + n; tabIdx.seq = n + 1;
+    const d = Object.assign(newDoc(), { gridMm: doc.gridMm, dimUnits: doc.dimUnits });
+    tabs.set(id, { id, name: name || stamp(), doc: d, undo: [], redo: [], docInIdb: false });
+    try { localStorage.setItem(dkey(id), JSON.stringify(d)); } catch (_) {}
+    await switchTab(id);
+    if (!quiet) toast('Tab baru: ' + tabs.get(id).name);
+    return id;
+  }
+  async function closeTab(id) {
+    const t = tabs.get(id); if (!t) return;
+    const ents = id === curTab ? doc.ents.length : t.doc ? t.doc.ents.length : -1;
+    if (ents !== 0 && !confirm(`Tutup tab "${t.name}"? Gambarnya dihapus dari aplikasi (simpan DXF dulu bila perlu).`)) return;
+    if (id === curTab) {
+      const ids = [...tabs.keys()], i = ids.indexOf(id);
+      if (ids.length === 1) await newTab(null, true);
+      else await switchTab(ids[i + 1] || ids[i - 1]);
+    }
+    tabs.delete(id); saveTabs();
+    try { localStorage.removeItem(dkey(id)); } catch (_) {}
+    idb.del(ikey(id)).catch(() => {}); idb.del(bkey(id)).catch(() => {});
+    buildTabs();
+  }
+  function buildTabs() {
+    const box = $('#tabs'); box.textContent = '';
+    for (const t of tabs.values()) {
+      const el = document.createElement('div');
+      el.className = 'tab' + (t.id === curTab ? ' on' : ''); el.dataset.tab = t.id; el.title = t.name + ' — tekan lama untuk ganti nama';
+      const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = t.name;
+      const x = document.createElement('button'); x.className = 'x'; x.textContent = '×'; x.title = 'Tutup tab';
+      x.onclick = (ev) => { ev.stopPropagation(); closeTab(t.id); };
+      el.append(nm, x);
+      let hold = null, held = false;
+      el.onpointerdown = () => { held = false; hold = setTimeout(() => { held = true; askRename(t.id); }, 600); };
+      el.onpointerup = el.onpointerleave = el.onpointercancel = () => clearTimeout(hold);
+      el.onclick = () => { if (!held) switchTab(t.id); };
+      el.ondblclick = () => askRename(t.id);
+      box.appendChild(el);
+    }
+    const add = document.createElement('button'); add.id = 'tabAdd'; add.textContent = '+'; add.title = 'Gambar baru (tab baru)';
+    add.onclick = () => newTab();
+    box.appendChild(add);
+    const on = box.querySelector('.tab.on'); if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  function askRename(id) {
+    const t = tabs.get(id); if (!t) return;
+    const n = (prompt('Nama tab:', t.name) || '').trim().replace(/[\\/:*?"<>|]/g, '_');
+    if (n) renameTab(id, n);
+  }
+
   // mulai
+  saveTabs(); buildTabs();
   refreshUI();
   resize();
   restorePhoto();
   if (bootIdb) {
     toast('Memuat gambar…');
-    idb.get('doc', 60000).then((str) => {
+    idb.get(ikey(curTab), 60000).then((str) => {
       const d = str && JSON.parse(str);
       bootIdb = false;
       if (!d || !d.layers || !d.ents) return toast('Gambar besar tidak ditemukan');
@@ -2275,5 +2396,6 @@
       afterDocSwap(); fitAll();
     }).catch(() => { bootIdb = false; toast('Gagal memuat gambar besar'); });
   }
-  window.__sketch = { get doc() { return doc; }, get view() { return view; }, get sel() { return [...selIds]; }, setPhotoFile, setPlane, undo, flushSave, scene3d: () => scene(), drawNow: () => { cancelAnimationFrame(raf); draw(); } }; // untuk tes
+  window.__sketch = { get doc() { return doc; }, get view() { return view; }, get sel() { return [...selIds]; }, setPhotoFile, setPlane, undo, flushSave, newTab, switchTab, closeTab,
+    get tab() { return curTab; }, idle: () => tabBusy, get tabs() { return [...tabs.values()].map((t) => ({ id: t.id, name: t.name })); }, scene3d: () => scene(), drawNow: () => { cancelAnimationFrame(raf); draw(); } }; // untuk tes
 })();

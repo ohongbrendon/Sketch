@@ -323,7 +323,7 @@ async function run() {
     const dxfOld = w.DXF.write(doc());
     ok(dxfOld.includes('\r\nTEXT\r\n') && dxfOld.includes('Kolom K1'), 'DXF berisi TEXT');
     w.confirm = () => true;
-    click('#setBtn'); click('#newBtn');
+    click('#setBtn'); click('#newBtn'); await w.__sketch.idle();
     ok(doc().ents.length === 0, 'gambar baru kosong', doc().ents.length);
     click('#gridBtn');
     d.getElementById('gX').value = '2x6000'; d.getElementById('gY').value = '5000';
@@ -569,10 +569,11 @@ async function run() {
     const snap = (x) => JSON.stringify({ ents: x.ents, planes: x.planes, layers: x.layers });
     const before = JSON.parse(JSON.stringify(doc()));
     const own = w.DXF.write(doc(), { embed: true });
-    w.confirm = () => true; click('#setBtn'); click('#newBtn');
+    w.confirm = () => true; click('#setBtn'); click('#newBtn'); await w.__sketch.idle();
     ok(doc().ents.length === 0, 'gambar baru kosong');
     await openFile('sendiri.dxf', own);
     ok(!panelOpen(), 'gambar kosong → langsung ganti tanpa tanya');
+    ok(w.__sketch.tabs.find((t) => t.id === w.__sketch.tab).name === 'sendiri.dxf', 'tab kosong dinamai sesuai file');
     ok(snap(doc()) === snap(before), 'DXF sendiri pulih penuh (lantai, dinding, ruang, tampak)', snap(doc()).slice(0, 200));
     ok(!doc().bg, 'foto tidak ikut');
     const nE0 = doc().ents.length, lt1 = doc().planes.find((p) => p.kind === 'level' && p.z > 0);
@@ -584,7 +585,7 @@ async function run() {
       '0','TEXT','8','TXT','10','0','20','0','40','0.2','1','Halo',
       '0','ENDSEC','0','EOF'].join('\r\n');
     await openFile('autocad.dxf', foreign, true);
-    ok(panelOpen(), 'gambar tidak kosong → tanya Ganti/Sisipkan');
+    ok(panelOpen(), 'gambar tidak kosong → tanya Tab baru/Sisipkan');
     ok(d.getElementById('openUnit').value === '1000', 'satuan terdeteksi m', d.getElementById('openUnit').value);
     click('#openInsert');
     await until(() => opened > 0 && !panelOpen(), 3000, 'sisip');
@@ -596,12 +597,15 @@ async function run() {
     ok(doc().ents.length === nE0, 'Undo membatalkan sisip', doc().ents.length);
     await openFile('autocad.dxf', foreign, true);
     d.getElementById('openUnit').value = '1';
-    click('#openReplace');
-    await until(() => !panelOpen(), 3000, 'ganti');
-    ok(doc().ents.length === 3 && doc().planes.length === 1 && doc().ents.every((x) => x.wp === doc().wp), 'Ganti: geometri ke 1 lantai', JSON.stringify(doc().planes));
+    const tOwn = w.__sketch.tab, nTabs = w.__sketch.tabs.length;
+    let o0 = opened; click('#openTab');
+    await until(() => opened > o0, 5000, 'tab baru');
+    ok(w.__sketch.tab !== tOwn && w.__sketch.tabs.length === nTabs + 1 && w.__sketch.tabs.find((t) => t.id === w.__sketch.tab).name === 'autocad.dxf', 'Buka di tab baru (nama = file)');
+    ok(doc().ents.length === 3 && doc().planes.length === 1 && doc().ents.every((x) => x.wp === doc().wp), 'tab baru: geometri ke 1 lantai', JSON.stringify(doc().planes));
     ok(doc().ents[0].b.x === 3, 'satuan dipilih manual (mm)', JSON.stringify(doc().ents[0]));
-    w.__sketch.undo();
-    ok(snap(doc()) === snap(before), 'Undo mengembalikan gambar sebelum Ganti');
+    ok(d.getElementById('undo').disabled, 'tab baru: riwayat undo kosong');
+    await w.__sketch.closeTab(w.__sketch.tab);
+    ok(w.__sketch.tab === tOwn && snap(doc()) === snap(before), 'tutup tab → kembali ke gambar sebelumnya, utuh');
     w.__sketch.setPlane(lt1.id);
     const n1 = doc().ents.length;
     await openFile('sendiri.dxf', own, true);
@@ -629,8 +633,8 @@ async function run() {
       '0','ENDSEC','0','EOF'].join('\r\n');
     await openFile('warna.dxf', colored, true);
     d.getElementById('openUnit').value = '1';
-    click('#openReplace');
-    await until(() => !panelOpen(), 3000, 'ganti warna');
+    o0 = opened; click('#openTab');
+    await until(() => opened > o0, 5000, 'tab warna');
     ok(doc().ents.some((x) => x.color === 30) && doc().layers.find((l) => l.name === 'BIRU').color === 140, 'warna objek & layer terbaca');
     w.__sketch.drawNow();   // Chrome uji tidak menjalankan requestAnimationFrame
     const cvs = d.getElementById('cv'), px = cvs.getContext('2d').getImageData(0, 0, cvs.width, cvs.height).data;
@@ -642,15 +646,36 @@ async function run() {
     }
     ok(orange > 50, 'garis ACI 30 tampil oranye (#ff7f00)', orange);
     ok(sky > 50, 'garis ByLayer tampil warna layer ACI 140 (#00bfff)', sky);
-    w.__sketch.undo();
-    ok(doc().ents.length === n2, 'undo setelah buka warna', doc().ents.length);
+    await w.__sketch.closeTab(w.__sketch.tab);
+    ok(doc().ents.length === n2, 'tutup tab warna', doc().ents.length);
+
+    // ===== tab file: tiap tab terpisah =====
+    const tA = w.__sketch.tab, nA = doc().ents.length;
+    click('#tabAdd'); await w.__sketch.idle();
+    const tB = w.__sketch.tab;
+    ok(tB !== tA && doc().ents.length === 0, 'tab + : gambar baru kosong');
+    ok(d.querySelectorAll('#tabs .tab').length === w.__sketch.tabs.length && d.querySelector('#tabs .tab.on').dataset.tab === tB, 'baris tab');
+    click('[data-tool=line]'); stroke([[200, 300], [400, 300]]);
+    ok(doc().ents.length === 1, 'menggambar di tab baru');
+    d.querySelector(`#tabs .tab[data-tab="${tA}"]`).click(); await w.__sketch.idle();
+    ok(w.__sketch.tab === tA && doc().ents.length === nA, 'kembali ke tab lama, gambarnya utuh');
+    d.querySelector(`#tabs .tab[data-tab="${tB}"]`).click(); await w.__sketch.idle();
+    ok(doc().ents.length === 1, 'tab baru masih berisi garisnya');
+    w.__sketch.undo(); ok(doc().ents.length === 0, 'undo per tab');
+    w.prompt = () => 'Denah A';
+    d.querySelector('#tabs .tab.on').dispatchEvent(new w.MouseEvent('dblclick', { bubbles: true }));
+    ok(w.__sketch.tabs.find((t) => t.id === tB).name === 'Denah A' && d.querySelector('#tabs .tab.on .nm').textContent === 'Denah A', 'ganti nama tab');
+    ok(JSON.parse(w.localStorage.getItem('sketchdxf.tabs')).list.some((t) => t.name === 'Denah A'), 'indeks tab tersimpan');
+    await w.__sketch.closeTab(tB);
+    ok(w.__sketch.tab === tA && !w.__sketch.tabs.some((t) => t.id === tB) && w.localStorage.getItem('sketchdxf.doc.' + tB) === null, 'tutup tab: hilang dari daftar & penyimpanan');
     let dwgBuf = null;
     try { const rs = await fetch('out/sample.dwg'); if (rs.ok) dwgBuf = await rs.arrayBuffer(); } catch (_) {}
     if (dwgBuf) {
       await openFile('contoh.dwg', dwgBuf, true);
       ok(panelOpen(), 'DWG terbaca → panel');
-      click('#openReplace');
-      await until(() => !panelOpen(), 10000, 'ganti dwg');
+      o0 = opened; click('#openTab');
+      await until(() => opened > o0, 10000, 'tab dwg');
+      const tDwg = w.__sketch.tab, nTabsD = w.__sketch.tabs.length;
       ok(doc().ents.length > 1000, 'DWG dibuka', doc().ents.length);
       ok(!/Gagal/.test(d.getElementById('toast').textContent), 'DWG besar tanpa galat', d.getElementById('toast').textContent);
       const vs = w.__sketch.view, cvR = d.getElementById('cv').getBoundingClientRect();
@@ -661,13 +686,18 @@ async function run() {
       // aplikasi habis lebih dulu. Menunggu lewat fetch ke server lokal menahan jam virtual → waktu nyata.
       const realWait = async (fn, n, what) => { for (let i = 0; i < n && !fn(); i++) await fetch('e2e.html?w=' + i, { cache: 'no-store' }); if (!fn()) throw new Error('timeout ' + what); };
       w.__sketch.flushSave();                                            // simpan otomatis (tertunda) sekarang
-      await realWait(() => w.localStorage.getItem('sketchdxf.doc') === '{"idb":true}', 3000, 'simpan gambar besar');
+      await realWait(() => w.localStorage.getItem('sketchdxf.doc.' + tDwg) === '{"idb":true}', 3000, 'simpan gambar besar');
       await new Promise((res) => { f.onload = res; w.location.reload(); });
       await realWait(() => f.contentWindow.__sketch && f.contentWindow.__sketch.doc.ents.length === nBig, 3000, 'muat gambar besar');
       ok(true, 'gambar besar tersimpan & dimuat lagi setelah tutup-buka');
+      const S2 = f.contentWindow.__sketch;
+      ok(S2.tab === tDwg && S2.tabs.length === nTabsD, 'setelah buka ulang: semua tab kembali, tab terakhir aktif', JSON.stringify(S2.tabs));
+      await S2.switchTab(tA);
+      ok(S2.doc.ents.length === nA, 'tab lain dimuat dari penyimpanan', S2.doc.ents.length);
     }
 
-    // ===== 48. gambar lama (tanpa lantai) dibuka =====
+    // ===== 48. gambar lama (tanpa lantai, versi sebelum ada tab) dibuka =====
+    f.contentWindow.localStorage.removeItem('sketchdxf.tabs');
     w.localStorage.setItem('sketchdxf.doc', JSON.stringify({ layers: [{ name: '0', color: 7, visible: true }], cur: '0', gridMm: 1000, dimUnits: 'mm',
       ents: [{ id: 1, layer: '0', type: 'line', a: { x: 0, y: 0 }, b: { x: 1000, y: 0 } }] }));
     await new Promise((res) => { f.onload = res; w.location.reload(); });
