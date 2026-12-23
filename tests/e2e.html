@@ -60,6 +60,27 @@ async function run() {
     fire('pointerup', 11, 'touch', 650, 600, 0);
     ok(doc().ents.length === 2, 'ketuk 2 jari = undo', 'count ' + doc().ents.length);
 
+    // 4b. penggeser Lurus (tangan bebas)
+    const fb = d.getElementById('freeBar'), sl = d.getElementById('straight');
+    ok(fb && !fb.classList.contains('hidden'), 'penggeser Lurus tampil di alat Bebas');
+    ok(sl.value === '50', 'nilai awal 50%', sl.value);
+    const wav = []; for (let i = 0; i <= 60; i++) wav.push([150 + i * 8, 650 + 25 * Math.sin(i / 2)]);
+    const setS = (v) => { sl.value = String(v); sl.dispatchEvent(new w.Event('input', { bubbles: true })); };
+    setS(100);
+    ok(d.getElementById('straightVal').textContent === '100%', 'label ikut berubah');
+    stroke(wav);
+    let fe = doc().ents[2];
+    ok(fe && fe.type === 'line' && Math.abs(fe.a.y - fe.b.y) < 1e-6, '100%: coretan bergelombang → garis orto', JSON.stringify(fe));
+    w.__sketch.undo();
+    setS(0);
+    stroke(wav);
+    fe = doc().ents[2];
+    ok(fe && fe.type === 'pline' && fe.pts.length > 5, '0%: coretan dibiarkan', fe && fe.type);
+    w.__sketch.undo();
+    ok(JSON.parse(w.localStorage.getItem('sketchdxf.settings') || '{}').straight === 0, 'nilai tersimpan', w.localStorage.getItem('sketchdxf.settings'));
+    setS(50);
+    ok(doc().ents.length === 2, 'undo bersih', doc().ents.length);
+
     // 5. telapak menempel saat menggambar → tetap menggambar, tidak undo
     click('[data-tool=line]');
     fire('pointerdown', 12, 'touch', 900, 700, 1);
@@ -613,9 +634,13 @@ async function run() {
       const xsD = doc().ents.filter((x) => x.type === 'line').map((x) => x.a.x * vs.s + vs.ox);
       ok(xsD.filter((x) => x >= 0 && x <= cvR.width).length > xsD.length * 0.9, 'DWG besar: zoom semua', JSON.stringify(vs));
       const nBig = doc().ents.length;
-      await w.__sketch.flushSave();                                      // simpan otomatis (tertunda) selesai
+      // Chrome uji memakai waktu virtual yang melompat saat menunggu disk (IndexedDB), sehingga batas waktu
+      // aplikasi habis lebih dulu. Menunggu lewat fetch ke server lokal menahan jam virtual → waktu nyata.
+      const realWait = async (fn, n, what) => { for (let i = 0; i < n && !fn(); i++) await fetch('e2e.html?w=' + i, { cache: 'no-store' }); if (!fn()) throw new Error('timeout ' + what); };
+      w.__sketch.flushSave();                                            // simpan otomatis (tertunda) sekarang
+      await realWait(() => w.localStorage.getItem('sketchdxf.doc') === '{"idb":true}', 3000, 'simpan gambar besar');
       await new Promise((res) => { f.onload = res; w.location.reload(); });
-      await until(() => f.contentWindow.__sketch && f.contentWindow.__sketch.doc.ents.length === nBig, 15000, 'muat gambar besar');
+      await realWait(() => f.contentWindow.__sketch && f.contentWindow.__sketch.doc.ents.length === nBig, 3000, 'muat gambar besar');
       ok(true, 'gambar besar tersimpan & dimuat lagi setelah tutup-buka');
     }
 

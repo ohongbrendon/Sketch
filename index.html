@@ -47,6 +47,10 @@
   #cmdBar label { color: var(--mut); font-size: 12.5px; padding: 0 4px; }
   #cmdIn { width: 150px; height: 40px; font-size: 16px; }
   #cmdBar button { min-width: 40px; padding: 0 8px; font-size: 16px; }
+  #freeBar { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); display: flex; gap: 10px; align-items: center;
+    background: var(--bar); padding: 6px 14px; border-radius: 10px; box-shadow: 0 4px 14px #000a; color: var(--mut); font-size: 13px; }
+  #freeBar input { width: 220px; height: 32px; }
+  #straightVal { color: var(--txt); min-width: 40px; text-align: right; font-weight: 600; }
   .hidden { display: none !important; }
   .panel { position: absolute; top: 8px; right: 8px; width: min(400px, 94vw); max-height: calc(100% - 16px);
     overflow: auto; background: var(--bar); border: 1px solid #000; border-radius: 10px; padding: 12px;
@@ -170,6 +174,11 @@
       <label id="wallTLabel" class="hidden">Tebal
         <select id="wallT"><option>100</option><option>150</option><option>200</option><option>250</option><option>300</option></select>
       </label>
+    </div>
+    <div id="freeBar" class="hidden" title="Tingkat kelurusan tangan bebas: 0% = apa adanya, 100% = selalu garis lurus">
+      <label for="straight">Lurus</label>
+      <input id="straight" type="range" min="0" max="100" step="5" value="50">
+      <span id="straightVal">50%</span>
     </div>
     <div id="float">
       <button id="lenBtn" class="hidden">Ubah panjang</button>

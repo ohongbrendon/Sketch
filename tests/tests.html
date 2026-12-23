@@ -74,6 +74,51 @@ test('recognizeCircle L-shape', () => {
   ok(Geom.recognizeCircle(pts) === null);
 });
 
+// coretan bergelombang mendatar 0→1000, miring ~4°
+const wavy = (amp) => { const a = []; for (let i = 0; i <= 100; i++) a.push(P(i * 10, i * 0.7 + amp * Math.sin(i / 3))); return a; };
+const SO = { px: 1, polar: false, closePx: 14 };
+test('straighten 0%: coretan dibiarkan (polyline, tanpa orto)', () => {
+  const r = Geom.straighten(wavy(12), 0, SO);
+  ok(r.kind === 'pline' && r.pts.length > 5, JSON.stringify(r).slice(0, 80));
+});
+test('straighten 50%: agak goyang → garis lurus, menempel horizontal', () => {
+  const r = Geom.straighten(wavy(12), 50, SO);
+  ok(r.kind === 'line', r.kind); eq(r.a.x, 0); eq(r.a.y, 0, 13); eq(r.b.y, r.a.y); eq(r.b.x - r.a.x, 1000, 30);
+});
+test('straighten 50%: sangat bergelombang tetap polyline', () => {
+  ok(Geom.straighten(wavy(120), 50, SO).kind === 'pline');
+});
+test('straighten 100%: selalu garis awal→akhir', () => {
+  const r = Geom.straighten(wavy(120), 100, SO);
+  ok(r.kind === 'line'); eq(r.a.x, 0);
+});
+test('straighten 100%: sudut 40° tidak dipaksa orto (di luar toleransi 15°)', () => {
+  const r = Geom.straighten([P(0, 0), P(500, 420), P(1000, 839)], 100, SO);
+  ok(r.kind === 'line'); ok(Math.abs(r.b.y - 839) < 1, JSON.stringify(r.b));
+});
+test('straighten 50%: bentuk L goyang → ruas orto', () => {
+  const pts = [];
+  for (let i = 0; i <= 50; i++) pts.push(P(3 * Math.sin(i), 1000 - i * 20));
+  for (let i = 1; i <= 50; i++) pts.push(P(i * 20, 3 * Math.sin(i)));
+  const r = Geom.straighten(pts, 50, SO);
+  ok(r.kind === 'pline' && r.pts.length === 3, JSON.stringify(r));
+  eq(r.pts[1].x, r.pts[0].x); eq(r.pts[2].y, r.pts[1].y);
+});
+test('straighten 70%: persegi goyang tertutup → 4 sisi orto', () => {
+  const pts = [], C = [P(0, 0), P(1000, 15), P(990, 800), P(-10, 790), P(3, 4)];
+  for (let s = 0; s < 4; s++) for (let i = 0; i < 25; i++) {
+    const t = i / 25; pts.push(P(C[s].x + (C[s + 1].x - C[s].x) * t + 4 * Math.sin(i), C[s].y + (C[s + 1].y - C[s].y) * t));
+  }
+  pts.push(P(3, 4));
+  const r = Geom.straighten(pts, 70, SO);
+  ok(r.kind === 'pline' && r.closed && r.pts.length === 4, JSON.stringify(r));
+  for (let i = 0; i < 4; i++) { const a = r.pts[i], b = r.pts[(i + 1) % 4]; ok(Math.abs(a.x - b.x) < 1e-6 || Math.abs(a.y - b.y) < 1e-6, 'sisi ' + i + ' orto'); }
+});
+test('straighten polar: 44° menempel ke 45° (kelipatan 15)', () => {
+  const r = Geom.straighten([P(0, 0), P(1000, 966)], 60, { px: 1, polar: true, closePx: 14 });
+  ok(r.kind === 'line'); eq(r.b.x, r.b.y, 1);
+});
+
 test('arcFrom3 collinear', () => ok(Geom.arcFrom3(P(0,0), P(1,1), P(2,2)) === null));
 test('arcFrom3 half circle', () => {
   const a = Geom.arcFrom3(P(10,0), P(0,10), P(-10,0));

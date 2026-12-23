@@ -47,7 +47,7 @@
   if (!doc.dimUnits) doc.dimUnits = 'mm';
   Space.migrate(doc);
   const settings = Object.assign({ snap: true, ortho: false, polar: true, grid: true, units: 'm', tool: 'line',
-                                   textH: 250, textRot: 0, dimH: 200, offsetMm: 150, wallT: 150, colBx: 300, colBy: 300 },
+                                   textH: 250, textRot: 0, dimH: 200, offsetMm: 150, wallT: 150, colBx: 300, colBy: 300, straight: 50 },
                                  loadJSON(KEY_SET) || {});
   let tool = HINTS[settings.tool] ? settings.tool : 'line';
   let view = { ox: 60, oy: 400, s: 0.05 };   // s = px per mm; layar = (x*s+ox, oy-y*s)
@@ -82,16 +82,24 @@
         return;
       } catch (_) { /* penuh → IndexedDB */ }
     }
-    try { localStorage.setItem(KEY_DOC, '{"idb":true}'); } catch (_) {}
     docInIdb = true;
     clearTimeout(idbSaveT);
     idbSaveT = setTimeout(flushSave, 300);
   }
-  // tulis gambar besar ke IndexedDB sekarang (juga saat aplikasi ditutup / ke latar belakang)
+  // tulis gambar besar ke IndexedDB sekarang (juga saat aplikasi ditutup / ke latar belakang).
+  // Penanda {idb:true} di localStorage baru ditulis SETELAH IndexedDB selesai menyimpan, supaya
+  // aplikasi yang tertutup di tengah jalan tidak menunjuk ke gambar yang belum ada.
+  let idbWrite = Promise.resolve();
   function flushSave() {
-    if (!docInIdb || idbSaveT == null) return Promise.resolve();
+    if (!docInIdb || idbSaveT == null) return idbWrite;   // tidak ada yang tertunda: tunggu tulis yang berjalan
     clearTimeout(idbSaveT); idbSaveT = null;
-    return idb.set('doc', JSON.stringify(doc), 60000).catch(() => toast('Gagal menyimpan otomatis'));
+    const s = JSON.stringify(doc);
+    idbWrite = idbWrite.then(() => idb.set('doc', s, 60000))
+      // baca kecil sesudahnya baru berjalan setelah transaksi tulis benar-benar tersimpan (urutan transaksi IndexedDB)
+      .then(() => idb.op('readonly', (st) => st.count('doc'), 60000)).then(() => {
+      if (docInIdb) { try { localStorage.setItem(KEY_DOC, '{"idb":true}'); } catch (_) {} }
+    }).catch(() => toast('Gagal menyimpan otomatis'));
+    return idbWrite;
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
   function saveSettings() { settings.tool = tool; localStorage.setItem(KEY_SET, JSON.stringify(settings)); }
@@ -495,9 +503,10 @@
     }
   }
 
+  // tingkat kelurusan tangan bebas (penggeser Lurus 0–100%)
+  const straightened = (pts) => Geom.straighten(pts, settings.straight, { px: 1 / view.s, polar: settings.polar || settings.ortho, closePx: SNAP_PX });
   function finishFree(pts) {
     if (pts.length < 2) return;
-    const span = Geom.dist(pts[0], pts[pts.length - 1]);
     let len = 0; for (let i = 1; i < pts.length; i++) len += Geom.dist(pts[i - 1], pts[i]);
     if (len * view.s < MIN_PX) return;
     const circ = Geom.recognizeCircle(pts);
@@ -508,15 +517,14 @@
       addEnt({ type: 'circle', c, r }); toast('Lingkaran dikenali');
       return;
     }
-    const simp = Geom.simplify(pts, 2 / view.s);
-    if (simp.length === 2 || (span > 0 && span / len > 0.97)) {
-      const a = snapPoint(pts[0]).pt;
-      const b = snapPoint(pts[pts.length - 1], a).pt;
+    const r = straightened(pts);
+    if (r.kind === 'line') {
+      const a = snapPoint(r.a).pt;
+      const b = snapPoint(r.b, a).pt;
       if (Geom.dist(a, b) * view.s >= MIN_PX) addEnt({ type: 'line', a, b });
       return;
     }
-    const closed = Geom.dist(pts[0], pts[pts.length - 1]) * view.s < SNAP_PX && simp.length > 3;
-    addEnt({ type: 'pline', closed, pts: closed ? simp.slice(0, -1) : simp });
+    addEnt({ type: 'pline', closed: r.closed, pts: r.pts });
   }
 
   function plineTap(raw) {
@@ -1040,7 +1048,8 @@
       const work = (async () => {
         const db = await this.open();
         return new Promise((res, rej) => {
-          const req = fn(db.transaction('kv', mode).objectStore('kv'));
+          const tx = db.transaction('kv', mode), req = fn(tx.objectStore('kv'));
+          // tulis: baru selesai setelah transaksi tersimpan (complete), bukan sekadar request sukses
           req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error);
         });
       })();
@@ -1390,7 +1399,16 @@
       case 'free': {
         ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.beginPath();
         d.pts.forEach((p, i) => { const s = toScreen(p); i ? ctx.lineTo(s.x, s.y) : ctx.moveTo(s.x, s.y); });
-        ctx.stroke();
+        if (settings.straight > 0) ctx.globalAlpha = 0.35;
+        ctx.stroke(); ctx.globalAlpha = 1;
+        // pratinjau hasil kelurusan
+        const pv = settings.straight > 0 && d.pts.length > 1 ? straightened(d.pts) : null;
+        if (pv) {
+          ctx.setLineDash([8, 5]);
+          if (pv.kind === 'line') strokeEnt({ type: 'line', a: pv.a, b: pv.b }, col, 1.8);
+          else strokeEnt({ type: 'pline', closed: pv.closed, pts: pv.pts }, col, 1.8);
+          ctx.setLineDash([]);
+        }
         break;
       }
       case 'pline': {
@@ -1635,6 +1653,8 @@
     $('#cmdBar').classList.toggle('hidden', !cmd);
     if (cmd) { $('#cmdLabel').textContent = cmd.label; $('#cmdIn').placeholder = cmd.ph; }
     $('#wallTLabel').classList.toggle('hidden', tool !== 'wall');
+    $('#freeBar').classList.toggle('hidden', tool !== 'free' || mode3d);
+    $('#straight').value = String(settings.straight); $('#straightVal').textContent = settings.straight + '%';
     if (tool === 'wall') $('#wallT').value = String(settings.wallT);
 
     $('#undo').disabled = !undoStack.length && !draft;
@@ -1753,6 +1773,10 @@
       box.appendChild(row);
     });
     $('#pickPanel').classList.remove('hidden');
+  };
+  $('#straight').oninput = (ev) => {
+    settings.straight = Math.max(0, Math.min(100, parseInt(ev.target.value, 10) || 0));
+    $('#straightVal').textContent = settings.straight + '%'; saveSettings();
   };
   $('#wallT').onchange = (ev) => { settings.wallT = parseFloat(ev.target.value) || 150; saveSettings(); render(); toast(`Tebal dinding ${settings.wallT} mm`); };
 

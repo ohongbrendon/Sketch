@@ -151,6 +151,60 @@
     return pts.filter((_, i) => keep[i]);
   }
 
+  // Coretan tangan bebas → garis lurus / polyline rapi menurut tingkat kelurusan pct (0–100).
+  // opts: px = mm per piksel layar, polar = juga menempel ke kelipatan 15°, closePx = jarak tutup (piksel).
+  // Hasil: { kind:'line', a, b } atau { kind:'pline', pts, closed } atau null.
+  function straighten(pts, pct, opts) {
+    if (!pts || pts.length < 2) return null;
+    const p = Math.max(0, Math.min(100, pct || 0)) / 100, px = opts.px || 1;
+    const tolDeg = p > 0 ? 3 + 12 * p : 0;
+    const snapAng = (ang) => {
+      if (!tolDeg) return null;
+      const near = (step, tol) => { const s = Math.round(ang / step) * step; return Math.abs(ang - s) <= tol ? s : null; };
+      const h = near(90, tolDeg);
+      return h != null ? h : opts.polar ? near(15, Math.min(tolDeg, 7.5)) : null;
+    };
+    const aim = (a, b) => {   // b menempel ke sudut orto/polar terdekat bila dalam toleransi
+      const ang = Math.atan2(b.y - a.y, b.x - a.x) * DEG, s = snapAng(ang);
+      if (s == null) return { x: b.x, y: b.y };
+      const m = ((s % 180) + 180) % 180;
+      if (m === 0) return { x: b.x, y: a.y };
+      if (m === 90) return { x: a.x, y: b.y };
+      const L = dist(a, b);
+      return { x: a.x + L * Math.cos(s / DEG), y: a.y + L * Math.sin(s / DEG) };
+    };
+    // haluskan goyangan (rata-rata bergerak) hanya untuk mengukur kelurusan; ujung tetap
+    const r = Math.round(p * 6);
+    let sm = pts;
+    if (r > 0 && pts.length > 2) {
+      sm = pts.map((q, i) => {
+        if (i === 0 || i === pts.length - 1) return q;
+        let sx = 0, sy = 0, n = 0;
+        for (let k = Math.max(0, i - r); k <= Math.min(pts.length - 1, i + r); k++) { sx += pts[k].x; sy += pts[k].y; n++; }
+        return { x: sx / n, y: sy / n };
+      });
+    }
+    const first = pts[0], last = pts[pts.length - 1];
+    let len = 0; for (let i = 1; i < sm.length; i++) len += dist(sm[i - 1], sm[i]);
+    const span = dist(first, last);
+    const simp = simplify(pts, (2 + 18 * p) * px);   // titik asli: sudut tetap tajam
+    const closed = dist(first, last) < (opts.closePx || 14) * px && simp.length > 3;
+    const lineAt = p > 0 ? 1 - 0.3 * p : Infinity;
+    if (!closed && (simp.length === 2 || p >= 1 || (len > 0 && span / len >= lineAt))) {
+      return { kind: 'line', a: { x: first.x, y: first.y }, b: aim(first, last) };
+    }
+    const q = (closed ? simp.slice(0, -1) : simp).map((v) => ({ x: v.x, y: v.y }));
+    if (tolDeg) {
+      for (let i = 0; i + 1 < q.length; i++) q[i + 1] = aim(q[i], q[i + 1]);
+      if (closed && q.length > 2) {   // sisi penutup: geser titik terakhir saja
+        const n = q.length - 1, ang = Math.atan2(q[0].y - q[n].y, q[0].x - q[n].x) * DEG, s = snapAng(ang);
+        const m = s == null ? null : ((s % 180) + 180) % 180;
+        if (m === 0) q[n].y = q[0].y; else if (m === 90) q[n].x = q[0].x;
+      }
+    }
+    return { kind: 'pline', pts: q, closed };
+  }
+
   function segDist(p, a, b) {
     const dx = b.x - a.x, dy = b.y - a.y;
     const l2 = dx * dx + dy * dy;
@@ -319,7 +373,7 @@
   }
 
   root.Geom = {
-    dist, constrainAngle, findSnap, fitCircle, recognizeCircle, simplify, arcFrom3,
+    dist, constrainAngle, findSnap, fitCircle, recognizeCircle, simplify, straighten, arcFrom3,
     hitTest, setLineLength, moveEnt, entLength, angleOf, polar, norm360, segDist, clone,
     textCorners, dimParts, dimLabel, segHitsEnt, colCorners, inPoly,
   };
