@@ -1769,6 +1769,7 @@
     }
     ps.value = doc.wp;
     $('#selCount').textContent = selIds.size > 1 ? `${selIds.size} objek` : '';
+    if (!$('#propPanel').classList.contains('hidden')) buildProps();
     $('#selLen').textContent = one && one.type === 'circle' ? 'Radius' : 'Panjang';
     $('#selLen').classList.toggle('hidden', !one || !(one.type === 'line' || one.type === 'circle'));
     $('#selText').classList.toggle('hidden', !one || !['text', 'dim', 'room'].includes(one.type));
@@ -1849,6 +1850,8 @@
   $('#cancelBtn').onclick = () => { if (tool === 'line' && !draft) chain = null; cancelDraft(); };
   $('#lenBtn').onclick = () => editLength(lastId);
   $('#selLen').onclick = () => editLength(sel);
+  $('#selProp').onclick = () => togglePanel('#propPanel', () => buildProps(true));
+  $('#propClose').onclick = () => closePanels();
   $('#selDel').onclick = deleteSel;
   $('#selClear').onclick = () => { clearSel(); refreshUI(); render(); };
   $('#selCopy').onclick = () => startXform('copy');
@@ -2009,10 +2012,10 @@
   document.querySelectorAll('[data-kusen]').forEach((b) => { b.onclick = () => { $('#txtIn').value = b.dataset.kusen; $('#txtIn').focus(); }; });
 
   // ---------- panel ----------
-  const PANELS = ['#layerPanel', '#setPanel', '#textPanel', '#pickPanel', '#gridPanel', '#photoPanel', '#exportPanel', '#levelPanel', '#openPanel'];
+  const PANELS = ['#propPanel', '#layerPanel', '#setPanel', '#textPanel', '#pickPanel', '#gridPanel', '#photoPanel', '#exportPanel', '#levelPanel', '#openPanel'];
   function closePanels(fromCanvas) {
-    // panel teks & grid berisi isian: jangan tutup diam-diam saat kanvas disentuh pena
-    PANELS.forEach((s) => { if (!(fromCanvas && (s === '#gridPanel'))) $(s).classList.add('hidden'); });
+    // panel grid berisi isian & panel Properti (ikut objek yang dipilih): tidak tertutup saat kanvas disentuh pena
+    PANELS.forEach((s) => { if (!(fromCanvas && (s === '#gridPanel' || s === '#propPanel'))) $(s).classList.add('hidden'); });
   }
   function togglePanel(sel, onOpen) {
     const p = $(sel); const was = p.classList.contains('hidden');
@@ -2428,6 +2431,130 @@
   }
   $('#openTab').onclick = () => applyOpen('tab');
   $('#openInsert').onclick = () => applyOpen('insert');
+
+  // ---------- panel Properti (seperti AutoCAD) ----------
+  // Semua objek terpilih: jenis, layer, warna. Satu objek: geometri (bisa diedit). Panjang dalam satuan tampilan (m/mm).
+  let propKey = '';
+  function buildProps(force) {
+    const box = $('#propBody');
+    const list = [...selIds].map(entById).filter(Boolean);
+    const key = [...selIds].join(',') + '#' + entVer + '#' + settings.units + '#' + doc.layers.length;
+    if (!force && key === propKey) return;
+    propKey = key;
+    box.textContent = '';
+    if (!list.length) { box.innerHTML = '<p class="note">Pilih objek dulu (alat Pilih).</p>'; return; }
+    const one = list.length === 1 ? list[0] : null;
+    const K = settings.units === 'm' ? 1000 : 1, uL = settings.units === 'm' ? 'm' : 'mm', dec = settings.units === 'm' ? 4 : 1;
+    const len = (v) => +(v / K).toFixed(dec), deg = (v) => +Geom.norm360(v).toFixed(2), m2 = (v) => (Math.abs(v) / 1e6).toFixed(3) + ' m²';
+    const same = (arr) => arr.every((x) => x === arr[0]) ? arr[0] : null;
+    const rows = [];
+    const counts = {};
+    for (const e of list) { const n = TYPE_NAME[e.type] || e.type; counts[n] = (counts[n] || 0) + 1; }
+    rows.push({ label: 'Jenis', ro: one ? TYPE_NAME[one.type] || one.type : `${list.length} objek (${Object.entries(counts).map(([k, n]) => k + ' ' + n).join(', ')})` });
+    rows.push({ label: 'Layer', kind: 'layer', value: same(list.map((e) => e.layer)), set: (v) => list.forEach((e) => { e.layer = v; }) });
+    const ck = (e) => (e.tc != null ? 'tc' + e.tc : e.color ? String(e.color) : 'bylayer');
+    rows.push({ label: 'Warna', kind: 'color', value: same(list.map(ck)), set: (v) => list.forEach((e) => {
+      delete e.tc; delete e.color;
+      if (v.startsWith('tc')) e.tc = +v.slice(2); else if (v !== 'bylayer') e.color = +v;
+    }) });
+    const num = (label, get, set, unit) => rows.push({ label: label + (unit ? ` (${unit})` : ''), kind: 'num', value: get(), set });
+    const L = (label, get, set) => num(label, () => len(get()), set && ((v) => set(v * K)), uL);
+    const ro = (label, v) => rows.push({ label, ro: v });
+    if (one) {
+      const e = one;
+      switch (e.type) {
+        case 'line': {
+          L('X awal', () => e.a.x, (v) => { e.a.x = v; }); L('Y awal', () => e.a.y, (v) => { e.a.y = v; });
+          L('X akhir', () => e.b.x, (v) => { e.b.x = v; }); L('Y akhir', () => e.b.y, (v) => { e.b.y = v; });
+          L('Panjang', () => Geom.dist(e.a, e.b), (v) => { if (v > 0) e.b = Geom.setLineLength(e, v).b; });
+          num('Sudut', () => deg(angDeg(e.a, e.b)), (v) => { const d = Geom.dist(e.a, e.b), r = v * Math.PI / 180; e.b = { x: e.a.x + d * Math.cos(r), y: e.a.y + d * Math.sin(r) }; }, '°');
+          break;
+        }
+        case 'circle':
+          L('Pusat X', () => e.c.x, (v) => { e.c.x = v; }); L('Pusat Y', () => e.c.y, (v) => { e.c.y = v; });
+          L('Radius', () => e.r, (v) => { if (v > 0) e.r = v; }); L('Diameter', () => 2 * e.r, (v) => { if (v > 0) e.r = v / 2; });
+          ro('Keliling', fmtLen(2 * Math.PI * e.r)); ro('Luas', m2(Math.PI * e.r * e.r));
+          break;
+        case 'arc':
+          L('Pusat X', () => e.c.x, (v) => { e.c.x = v; }); L('Pusat Y', () => e.c.y, (v) => { e.c.y = v; });
+          L('Radius', () => e.r, (v) => { if (v > 0) e.r = v; });
+          num('Sudut awal', () => deg(e.a0), (v) => { e.a0 = v; }, '°'); num('Sudut akhir', () => deg(e.a1), (v) => { e.a1 = v; }, '°');
+          ro('Panjang busur', fmtLen(Geom.entLength(e)));
+          break;
+        case 'pline':
+          ro('Jumlah titik', String(e.pts.length));
+          rows.push({ label: 'Tertutup', kind: 'check', value: !!e.closed, set: (v) => { e.closed = v && e.pts.length >= 3; } });
+          ro('Panjang', fmtLen(Geom.entLength(e)));
+          if (e.closed) ro('Luas', m2(Arch.area(e.pts)));
+          break;
+        case 'text':
+          rows.push({ label: 'Isi', kind: 'text', value: e.text, set: (v) => { if (v.trim()) e.text = v; } });
+          num('Tinggi huruf', () => +e.h.toFixed(1), (v) => { if (v > 0) e.h = v; }, 'mm');
+          num('Rotasi', () => deg(e.rot || 0), (v) => { e.rot = v; }, '°');
+          L('X', () => e.p.x, (v) => { e.p.x = v; }); L('Y', () => e.p.y, (v) => { e.p.y = v; });
+          break;
+        case 'wall':
+          num('Tebal', () => e.t, (v) => { if (v > 0) e.t = v; }, 'mm');
+          ro('Panjang (sumbu)', fmtLen(Geom.entLength(e)));
+          break;
+        case 'col':
+          num('Lebar bx', () => e.bx, (v) => { if (v > 0) e.bx = v; }, 'mm'); num('Tinggi by', () => e.by, (v) => { if (v > 0) e.by = v; }, 'mm');
+          num('Rotasi', () => deg(e.rot || 0), (v) => { e.rot = v; }, '°');
+          L('Pusat X', () => e.c.x, (v) => { e.c.x = v; }); L('Pusat Y', () => e.c.y, (v) => { e.c.y = v; });
+          break;
+        case 'room':
+          rows.push({ label: 'Nama', kind: 'text', value: e.name || '', set: (v) => { e.name = v; } });
+          ro('Luas', m2(Arch.area(e.pts))); ro('Keliling', fmtLen(Geom.entLength({ type: 'pline', pts: e.pts, closed: true })));
+          break;
+        case 'dim':
+          ro('Ukuran', Geom.dimLabel(e, doc.dimUnits));
+          break;
+      }
+    } else {
+      const tot = list.reduce((a, e) => a + (['line', 'pline', 'arc', 'wall'].includes(e.type) ? Geom.entLength(e) : 0), 0);
+      if (tot > 0) ro('Panjang total', fmtLen(tot));
+    }
+    for (const r of rows) {
+      const row = document.createElement('label'); row.className = 'prow';
+      const lb = document.createElement('span'); lb.className = 'pl'; lb.textContent = r.label; row.appendChild(lb);
+      let inp;
+      if (r.ro != null) { inp = document.createElement('span'); inp.className = 'pv'; inp.textContent = r.ro; }
+      else if (r.kind === 'layer') {
+        inp = document.createElement('select');
+        if (r.value == null) inp.add(new Option('(beragam)', ''));
+        for (const l of doc.layers) inp.add(new Option(l.name, l.name));
+        inp.value = r.value == null ? '' : r.value;
+      } else if (r.kind === 'color') {
+        inp = document.createElement('select');
+        if (r.value == null) inp.add(new Option('(beragam)', ''));
+        inp.add(new Option('ByLayer', 'bylayer'));
+        const vals = PICK.map(String);
+        if (r.value && r.value !== 'bylayer' && !vals.includes(r.value)) vals.unshift(r.value);
+        for (const v of vals) {
+          const o = new Option(v.startsWith('tc') ? 'RGB ' + ACI.rgbHex(+v.slice(2)) : 'ACI ' + v, v);
+          o.style.color = v.startsWith('tc') ? ACI.rgbHex(+v.slice(2)) : ACI.hex(+v);
+          inp.add(o);
+        }
+        inp.value = r.value == null ? '' : r.value;
+        const sw = document.createElement('span'); sw.className = 'sw';
+        const cur = r.value && r.value !== 'bylayer' ? (r.value.startsWith('tc') ? ACI.rgbHex(+r.value.slice(2)) : ACI.hex(+r.value)) : one ? ACI.of(null, layerOf(one.layer)) : 'transparent';
+        sw.style.background = cur; row.appendChild(sw);
+      } else if (r.kind === 'check') { inp = document.createElement('input'); inp.type = 'checkbox'; inp.checked = r.value; }
+      else { inp = document.createElement('input'); inp.type = r.kind === 'num' ? 'text' : 'text'; if (r.kind === 'num') inp.inputMode = 'decimal'; inp.value = r.value; }
+      if (r.set && r.ro == null) {
+        inp.dataset.prop = r.label;
+        inp.onchange = () => {
+          let v = r.kind === 'check' ? inp.checked : inp.value;
+          if (r.kind === 'num') { v = parseFloat(String(v).replace(',', '.')); if (!isFinite(v)) { toast('Angka tidak valid'); return buildProps(true); } }
+          if ((r.kind === 'layer' || r.kind === 'color') && !v) return;
+          commit(() => r.set(v));
+          buildProps(true);
+        };
+      }
+      row.appendChild(inp);
+      box.appendChild(row);
+    }
+  }
 
   // ---------- tab file: buat, pindah, tutup, ganti nama ----------
   const P_name = (n) => String(n || '').trim() || stamp();

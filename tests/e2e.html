@@ -683,6 +683,46 @@ async function run() {
     await until(() => shared.length === 2, 3000, 'share txt');
     ok(shared[1].name === 'kirim.dxf.txt' && /SECTION/.test(await shared[1].text()), '.dxf ditolak browser → dibagikan sebagai .dxf.txt', shared[1].name);
 
+    // ===== panel Properti =====
+    click('#tabAdd'); await w.__sketch.idle();
+    const tQ = w.__sketch.tab;
+    click('[data-tool=line]'); stroke([[300, 400], [700, 400]]);
+    click('[data-tool=circle]'); stroke([[900, 400], [950, 400]]);
+    click('[data-tool=select]'); stroke([[500, 400], [500, 400]]);
+    const lnE = () => doc().ents.find((x) => x.type === 'line'), ciE = () => doc().ents.find((x) => x.type === 'circle');
+    ok(w.__sketch.sel.length === 1 && w.__sketch.sel[0] === lnE().id, 'garis terpilih');
+    click('#selProp');
+    const PP = d.getElementById('propPanel');
+    ok(!PP.classList.contains('hidden'), 'panel Properti terbuka');
+    const field = (label) => [...PP.querySelectorAll('.prow')].find((r) => r.querySelector('.pl').textContent.startsWith(label));
+    const setF = (label, v) => { const i = field(label).querySelector('input,select'); if (i.type === 'checkbox') i.checked = v; else i.value = v; i.dispatchEvent(new w.Event('change')); };
+    const dist = (p, q) => Math.hypot(q.x - p.x, q.y - p.y);
+    ok(field('Jenis').textContent.includes('Garis') && Math.abs(parseFloat(field('Panjang').querySelector('input').value) * 1000 - dist(lnE().a, lnE().b)) < 1, 'Properti: jenis & panjang (m)', field('Panjang').querySelector('input').value);
+    setF('Panjang', '2,5');
+    ok(Math.abs(dist(lnE().a, lnE().b) - 2500) < 1e-6, 'ubah panjang 2,5 m', dist(lnE().a, lnE().b));
+    setF('Sudut', '90');
+    ok(Math.abs(lnE().b.x - lnE().a.x) < 1e-6 && Math.abs(lnE().b.y - lnE().a.y - 2500) < 1e-6, 'ubah sudut 90°', JSON.stringify(lnE()));
+    setF('Warna', '30');
+    ok(lnE().color === 30, 'warna objek ACI 30');
+    setF('Warna', 'bylayer');
+    ok(lnE().color == null, 'kembali ByLayer');
+    w.__sketch.undo();
+    ok(lnE().color === 30, 'undo perubahan properti');
+    click('#selClear');
+    { const c = ciE(), v = w.__sketch.view; stroke([[c.c.x * v.s + v.ox + c.r * v.s, v.oy - c.c.y * v.s], [c.c.x * v.s + v.ox + c.r * v.s, v.oy - c.c.y * v.s]]); }
+    ok(w.__sketch.sel.length === 1 && w.__sketch.sel[0] === ciE().id, 'lingkaran terpilih');
+    ok(!PP.classList.contains('hidden') && field('Radius'), 'panel tetap terbuka & ikut objek baru');
+    setF('Radius', '1');
+    ok(Math.abs(ciE().r - 1000) < 1e-6, 'ubah radius 1 m', ciE().r);
+    { const l = lnE(), v = w.__sketch.view, m = { x: (l.a.x + l.b.x) / 2, y: (l.a.y + l.b.y) / 2 }; stroke([[m.x * v.s + v.ox, v.oy - m.y * v.s], [m.x * v.s + v.ox, v.oy - m.y * v.s]]); }
+    ok(w.__sketch.sel.length === 2 && field('Jenis').textContent.includes('2 objek'), 'dua objek terpilih', field('Jenis').textContent);
+    w.prompt = () => 'A-X'; click('#layerAdd');
+    click('#selProp'); if (PP.classList.contains('hidden')) click('#selProp');
+    setF('Layer', 'A-X');
+    ok(lnE().layer === 'A-X' && ciE().layer === 'A-X', 'ganti layer banyak objek sekaligus');
+    click('#propClose');
+    await w.__sketch.closeTab(tQ);
+
     // ===== gambar ringan: objek di luar layar dilewati, cache lapisan gambar ikut berubah =====
     click('#tabAdd'); await w.__sketch.idle();
     const tP = w.__sketch.tab;

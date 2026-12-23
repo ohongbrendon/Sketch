@@ -63,6 +63,11 @@
   .panel { position: absolute; top: 8px; right: 8px; width: min(400px, 94vw); max-height: calc(100% - 16px);
     overflow: auto; background: var(--bar); border: 1px solid #000; border-radius: 10px; padding: 12px;
     box-shadow: 0 6px 24px #000a; user-select: none; touch-action: pan-y; }
+  .prow { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid #2a2f37; font-size: 13.5px; }
+  .prow .pl { flex: 0 0 42%; color: var(--mut); }
+  .prow input[type=text], .prow select { flex: 1; min-width: 0; height: 34px; font-size: 14px; }
+  .prow .pv { flex: 1; }
+  .prow .sw { width: 14px; height: 14px; border-radius: 3px; flex: none; }
   .panel h3 { margin: 0 0 10px; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
   .panel p.note { color: var(--mut); font-size: 12.5px; line-height: 1.5; margin: 10px 0 0; }
   .row { display: flex; align-items: center; gap: 6px; padding: 6px 0; border-bottom: 1px solid #2d323a; }
@@ -160,6 +165,7 @@
     <canvas id="cv"></canvas>
     <div id="selBar" class="hidden">
       <span id="selCount"></span>
+      <button id="selProp">Properti</button>
       <button id="selCopy">Copy</button>
       <button id="selMove">Pindah</button>
       <button id="selRot">Rotate</button>
@@ -202,6 +208,12 @@
       <button id="v3Back" class="primary">Kembali 2D</button>
     </div>
     <div id="toast"></div>
+
+    <div id="propPanel" class="panel hidden">
+      <h3>Properti <button id="propClose">✕</button></h3>
+      <div id="propBody"></div>
+      <p class="note">Ubah angka lalu tekan Enter / ketuk di luar kotak. Panjang dalam satuan tampilan (Pengaturan). Semua perubahan bisa di-Undo.</p>
+    </div>
 
     <div id="layerPanel" class="panel hidden">
       <h3>Layer <button id="layerClose">✕</button></h3>
